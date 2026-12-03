@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { detectCarrier, detectCarriers, normalizeTrackingNumber } from "./detect.js";
+import {
+  detectCarrier,
+  detectCarriers,
+  normalizeTrackingNumber,
+  stripUspsRoutingPrefix,
+} from "./detect.js";
 
 describe("normalizeTrackingNumber", () => {
   it("strips spaces and hyphens and uppercases", () => {
     expect(normalizeTrackingNumber("1z 999-aa10123456784")).toBe("1Z999AA10123456784");
+  });
+});
+
+describe("stripUspsRoutingPrefix", () => {
+  it("strips 420+ZIP5 and 420+ZIP+4 prefixes from IMpb barcodes", () => {
+    expect(stripUspsRoutingPrefix("420524049400111899223397910390")).toBe(
+      "9400111899223397910390",
+    );
+    expect(stripUspsRoutingPrefix("4205240412349400111899223397910390")).toBe(
+      "9400111899223397910390",
+    );
   });
 });
 
@@ -26,6 +42,16 @@ describe("detectCarriers", () => {
   it("marks 20-22 digit numbers starting with 9 as usps+fedex ambiguous", () => {
     expect(detectCarriers("9400111899223344556677")).toEqual(["usps", "fedex"]);
     expect(detectCarrier("9400111899223344556677")).toBeNull();
+  });
+
+  it("detects USPS IMpb ranges starting 92-95", () => {
+    expect(detectCarriers("9200111899223344556677")[0]).toBe("usps");
+    expect(detectCarriers("9300111899223344556677")[0]).toBe("usps");
+    expect(detectCarriers("9500111899223344556677")[0]).toBe("usps");
+  });
+
+  it("detects 420+ZIP prefixed USPS barcodes as usps(+fedex)", () => {
+    expect(detectCarriers("420770029400111899223344556677")).toEqual(["usps", "fedex"]);
   });
 
   it("detects USPS S10 international numbers", () => {

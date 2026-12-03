@@ -2,7 +2,7 @@ import type { Carrier, TrackingResult } from "./types.js";
 
 /**
  * Carrier tracking provider contract.
- * Real FedEx/UPS/USPS implementations land in CRE-24/25/26.
+ * USPS: CRE-26 (`providers/usps.ts`). FedEx/UPS: CRE-24/25.
  */
 export interface TrackProvider {
   /** Stable id used in registry keys and cache namespaces. */

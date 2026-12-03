@@ -15,6 +15,8 @@ export interface TrackingEvent {
   time: string;
   location?: string;
   description: string;
+  /** Carrier event / scan code when available (e.g. USPS eventCode). */
+  code?: string;
 }
 
 /** Unified tracking response returned by every provider after normalize(). */

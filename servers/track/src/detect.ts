@@ -10,6 +10,28 @@ export function normalizeTrackingNumber(raw: string): string {
 const UPS_RE = /^1Z[0-9A-Z]{16}$/;
 const S10_RE = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 const DIGITS_RE = /^\d+$/;
+/** IMpb / Confirmation: 20–22 digits starting 92–95 (common USPS ranges). */
+const USPS_IMPB_RE = /^9[2-5]\d{18,20}$/;
+/** Any 20–22 digit string starting with 9 (broader USPS, may also be FedEx). */
+const USPS_DIGIT_RE = /^9\d{19,21}$/;
+
+/**
+ * Strip a USPS UCC/EAN Application Identifier routing prefix:
+ * `420` + ZIP5 (or ZIP+4) prepended to an IMpb tracking number.
+ * Returns the inner tracking number when recognized; otherwise the input.
+ */
+export function stripUspsRoutingPrefix(trackingNumber: string): string {
+  const n = normalizeTrackingNumber(trackingNumber);
+  if (!n.startsWith("420") || !DIGITS_RE.test(n)) return n;
+
+  const zip5Rest = n.slice(8); // 420 + ZIP5
+  if (USPS_DIGIT_RE.test(zip5Rest)) return zip5Rest;
+
+  const zip9Rest = n.slice(12); // 420 + ZIP+4 (9 digits)
+  if (USPS_DIGIT_RE.test(zip9Rest)) return zip9Rest;
+
+  return n;
+}
 
 /**
  * Detect candidate carriers from tracking-number format.
@@ -17,13 +39,14 @@ const DIGITS_RE = /^\d+$/;
  * Rules:
  * - UPS: `1Z` + 16 alphanumeric (18 chars total)
  * - FedEx: 12 / 15 / 20 / 22 digits
- * - USPS: 20–22 digits starting with `9`, or S10 international `XX123456789US`
+ * - USPS: 20–22 digits starting with `9` (esp. IMpb 92–95),
+ *   `420`+ZIP–prefixed barcodes, or S10 international `XX123456789US`
  *
  * Ambiguous 20–22 digit numbers starting with `9` yield both usps and fedex
  * (usps first). Callers may try candidates in order or return the list.
  */
 export function detectCarriers(trackingNumber: string): Carrier[] {
-  const n = normalizeTrackingNumber(trackingNumber);
+  const n = stripUspsRoutingPrefix(normalizeTrackingNumber(trackingNumber));
   if (!n) return [];
 
   if (UPS_RE.test(n)) {
@@ -43,7 +66,7 @@ export function detectCarriers(trackingNumber: string): Carrier[] {
   if (DIGITS_RE.test(n)) {
     const len = n.length;
     const fedexLengths = len === 12 || len === 15 || len === 20 || len === 22;
-    const uspsDigits = (len === 20 || len === 21 || len === 22) && n.startsWith("9");
+    const uspsDigits = USPS_DIGIT_RE.test(n) || USPS_IMPB_RE.test(n);
 
     if (uspsDigits && fedexLengths) {
       return ["usps", "fedex"];

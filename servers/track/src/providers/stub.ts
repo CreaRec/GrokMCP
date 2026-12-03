@@ -36,6 +36,9 @@ function asEvents(value: unknown): TrackingEvent[] {
     if (typeof row.location === "string" && row.location) {
       event.location = row.location;
     }
+    if (typeof row.code === "string" && row.code) {
+      event.code = row.code;
+    }
     return event;
   });
 }
