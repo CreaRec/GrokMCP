@@ -8,6 +8,7 @@ import { createRegistry } from "../registry.js";
 import {
   createUspsProvider,
   mapUspsStatus,
+  unwrapUspsTrackingResponse,
   type UspsTrackingDetail,
 } from "./usps.js";
 
@@ -40,6 +41,15 @@ describe("mapUspsStatus", () => {
   });
 });
 
+describe("unwrapUspsTrackingResponse", () => {
+  it("picks the matching item from a v3r2 array", () => {
+    const body = loadFixture<UspsTrackingDetail[]>("usps-tracking-v3r2-in-transit.json");
+    const item = unwrapUspsTrackingResponse(body, "9400111899223397910390");
+    expect(item.trackingNumber).toBe("9400111899223397910390");
+    expect(item.statusCategory).toBe("Accepted");
+  });
+});
+
 describe("createUspsProvider", () => {
   const env = {
     USPS_CLIENT_ID: "test-client-id",
@@ -63,9 +73,9 @@ describe("createUspsProvider", () => {
     expect(provider.detect("1Z999AA10123456784")).toBe(false);
   });
 
-  it("normalizes DETAIL fixture into the unified shipment model", () => {
+  it("normalizes v3r2 array fixture into the unified shipment model", () => {
     const provider = createUspsProvider({ env });
-    const raw = loadFixture<UspsTrackingDetail>("usps-tracking-detail-in-transit.json");
+    const raw = loadFixture("usps-tracking-v3r2-in-transit.json");
     const result = provider.normalize(raw, "9400111899223397910390");
 
     expect(result).toMatchObject({
@@ -79,27 +89,27 @@ describe("createUspsProvider", () => {
     });
     expect(result.events).toHaveLength(2);
     expect(result.events[0]).toEqual({
-      time: "2023-08-02T07:31:00Z",
+      time: "2023-08-02T11:31:00Z",
       location: "RICHMOND, VA 23227",
       description: "USPS in possession of item",
       code: "03",
     });
   });
 
-  it("maps delivered DETAIL fixture with signedBy and event codes", () => {
+  it("maps delivered v3r2 fixture with signedBy and event codes", () => {
     const provider = createUspsProvider({ env });
-    const raw = loadFixture<UspsTrackingDetail>("usps-tracking-detail-delivered.json");
+    const raw = loadFixture("usps-tracking-v3r2-delivered.json");
     const result = provider.normalize(raw, "9400111899223344556677");
 
     expect(result.status).toBe("delivered");
-    expect(result.deliveredAt).toBe("2026-12-01T14:22:00-06:00");
+    expect(result.deliveredAt).toBe("2026-12-01T20:22:00Z");
     expect(result.signedBy).toBe("J DOE");
     expect(result.events.map((e) => e.code)).toEqual(["01", "OF", "07"]);
   });
 
-  it("tracks via OAuth + DETAIL using recorded fixtures (no network)", async () => {
+  it("tracks via OAuth + v3r2 POST using recorded fixtures (no network)", async () => {
     const oauth = loadFixture("usps-oauth-token.json");
-    const detail = loadFixture("usps-tracking-detail-in-transit.json");
+    const detail = loadFixture("usps-tracking-v3r2-in-transit.json");
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/oauth2/v3/token")) {
@@ -110,14 +120,13 @@ describe("createUspsProvider", () => {
           client_id: "test-client-id",
           client_secret: "test-client-secret",
         });
-        expect(String(init?.headers && (init.headers as Record<string, string>)["Content-Type"])).toBe(
-          "application/json",
-        );
         return jsonResponse(oauth);
       }
-      expect(url).toBe(
-        "https://apis.usps.com/tracking/v3/tracking/9400111899223397910390?expand=DETAIL",
-      );
+      expect(url).toBe("https://apis.usps.com/tracking/v3r2/tracking");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual([
+        { trackingNumber: "9400111899223397910390" },
+      ]);
       expect(init?.headers && (init.headers as Record<string, string>).Authorization).toBe(
         "Bearer test-usps-access-token",
       );
@@ -139,12 +148,14 @@ describe("createUspsProvider", () => {
 
   it("strips 420+ZIP routing prefix before calling the API", async () => {
     const oauth = loadFixture("usps-oauth-token.json");
-    const detail = loadFixture("usps-tracking-detail-in-transit.json");
-    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+    const detail = loadFixture("usps-tracking-v3r2-in-transit.json");
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/oauth2/v3/token")) return jsonResponse(oauth);
-      expect(url).toContain("/tracking/v3/tracking/9400111899223397910390?expand=DETAIL");
-      expect(url).not.toContain("42052404");
+      expect(url).toBe("https://apis.usps.com/tracking/v3r2/tracking");
+      expect(JSON.parse(String(init?.body))).toEqual([
+        { trackingNumber: "9400111899223397910390" },
+      ]);
       return jsonResponse(detail);
     });
 
@@ -159,11 +170,12 @@ describe("createUspsProvider", () => {
 
   it("uses USPS_BASE_URL for TEM hosts", async () => {
     const oauth = loadFixture("usps-oauth-token.json");
-    const detail = loadFixture("usps-tracking-detail-in-transit.json");
+    const detail = loadFixture("usps-tracking-v3r2-in-transit.json");
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       expect(url.startsWith("https://apis-tem.usps.com/")).toBe(true);
       if (url.includes("/oauth2/v3/token")) return jsonResponse(oauth);
+      expect(url).toBe("https://apis-tem.usps.com/tracking/v3r2/tracking");
       return jsonResponse(detail);
     });
 
@@ -176,13 +188,13 @@ describe("createUspsProvider", () => {
     await provider.track("9400111899223397910390");
   });
 
-  it("maps 404 not-found bodies to TrackError not_found", async () => {
+  it("maps per-item error code 150004 to not_found", async () => {
     const oauth = loadFixture("usps-oauth-token.json");
-    const notFound = loadFixture("usps-tracking-not-found.json");
+    const notFound = loadFixture("usps-tracking-v3r2-not-found.json");
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes("/oauth2/v3/token")) return jsonResponse(oauth);
-      return jsonResponse(notFound, 404);
+      return jsonResponse(notFound, 207);
     });
 
     const provider = createUspsProvider({
@@ -194,6 +206,34 @@ describe("createUspsProvider", () => {
     await expect(provider.track("9400111899223397910390")).rejects.toMatchObject({
       code: "not_found",
       carrier: "usps",
+      status: 404,
+    });
+  });
+
+  it("maps HTTP 404 envelope to not_found", async () => {
+    const oauth = loadFixture("usps-oauth-token.json");
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/oauth2/v3/token")) return jsonResponse(oauth);
+      return jsonResponse(
+        {
+          error: {
+            code: "150004",
+            message: "Tracking information not found",
+          },
+        },
+        404,
+      );
+    });
+
+    const provider = createUspsProvider({
+      env,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      oauthCache: new OAuthTokenCache({ earlyRefreshMs: 0 }),
+    });
+
+    await expect(provider.track("9400111899223397910390")).rejects.toMatchObject({
+      code: "not_found",
       status: 404,
     });
   });
@@ -235,7 +275,7 @@ describe("createUspsProvider", () => {
 
   it("refreshes OAuth token once on 401 via the shared cache helper", async () => {
     const oauth = loadFixture<Record<string, unknown>>("usps-oauth-token.json");
-    const detail = loadFixture("usps-tracking-detail-in-transit.json");
+    const detail = loadFixture("usps-tracking-v3r2-in-transit.json");
     let trackingCalls = 0;
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);

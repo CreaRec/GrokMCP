@@ -11,7 +11,8 @@ import type { TrackingEvent, TrackingResult, TrackingStatus } from "../types.js"
 
 const DEFAULT_BASE_URL = "https://apis.usps.com";
 const OAUTH_PATH = "/oauth2/v3/token";
-const TRACKING_PATH = "/tracking/v3/tracking";
+/** Tracking 3.2 (v3r2) — default for new USPS apps. Legacy v3 GET is scope-gated. */
+const TRACKING_V3R2_PATH = "/tracking/v3r2/tracking";
 
 export interface UspsProviderOptions {
   env?: NodeJS.ProcessEnv;
@@ -30,6 +31,8 @@ interface UspsCredentials {
 interface UspsTrackingEvent {
   eventType?: string | null;
   eventTimestamp?: string | null;
+  /** UTC timestamp when present (v3r2); preferred over local eventTimestamp. */
+  GMTTimestamp?: string | null;
   eventCountry?: string | null;
   eventCity?: string | null;
   eventState?: string | null;
@@ -42,9 +45,15 @@ interface UspsTrackingEvent {
   eventDescription?: string | null;
 }
 
-/** DETAIL expand payload from USPS Tracking API v3 (api-examples schema). */
+/**
+ * Per-number result from USPS Tracking API v3r2
+ * (`POST /tracking/v3r2/tracking` → array of these objects).
+ * Shape aligns with USPS/api-examples Tracking 3.2 plus v3r2 fields
+ * (`deliveryDateExpectation`, `uniqueTrackingID`, embedded `error`).
+ */
 export interface UspsTrackingDetail {
   trackingNumber?: string;
+  uniqueTrackingID?: string;
   status?: string;
   statusCategory?: string;
   statusSummary?: string;
@@ -58,11 +67,14 @@ export interface UspsTrackingDetail {
   destinationCity?: string;
   destinationState?: string;
   destinationZIP?: string;
+  /** v3r2 expected delivery (string date or object with date). */
+  deliveryDateExpectation?: string | { date?: string | null } | null;
   expectedDeliveryDate?: string | null;
   anticipatedDeliveryDate?: string | null;
   predictedDeliveryDate?: string | null;
   deliveryDate?: string | null;
   deliveredDate?: string | null;
+  accessControl?: string;
   trackingEvents?: UspsTrackingEvent[];
   error?: unknown;
   // Allow additional upstream fields without failing normalize().
@@ -187,7 +199,8 @@ function mapEvent(raw: UspsTrackingEvent): TrackingEvent {
     asOptionalString(raw.eventDescription ?? undefined) ??
     "";
   const event: TrackingEvent = {
-    time: toIsoTimestamp(raw.eventTimestamp) ?? "",
+    time:
+      toIsoTimestamp(raw.GMTTimestamp) ?? toIsoTimestamp(raw.eventTimestamp) ?? "",
     description,
   };
   const location = formatLocation({
@@ -203,7 +216,16 @@ function mapEvent(raw: UspsTrackingEvent): TrackingEvent {
 }
 
 function pickExpectedDelivery(raw: UspsTrackingDetail): string | undefined {
+  const expectation = raw.deliveryDateExpectation;
+  let fromExpectation: string | undefined;
+  if (typeof expectation === "string") {
+    fromExpectation = toIsoTimestamp(expectation);
+  } else if (expectation && typeof expectation === "object") {
+    fromExpectation = toIsoTimestamp(expectation.date);
+  }
+
   return (
+    fromExpectation ??
     toIsoTimestamp(raw.expectedDeliveryDate) ??
     toIsoTimestamp(raw.anticipatedDeliveryDate) ??
     toIsoTimestamp(raw.predictedDeliveryDate)
@@ -223,6 +245,30 @@ function pickDeliveredAt(
   return deliveredEvent?.time || events[0]?.time || undefined;
 }
 
+function extractErrorCode(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const row = body as Record<string, unknown>;
+  if (typeof row.code === "string" || typeof row.code === "number") {
+    return String(row.code);
+  }
+  if (row.error && typeof row.error === "object") {
+    const nested = row.error as Record<string, unknown>;
+    if (typeof nested.code === "string" || typeof nested.code === "number") {
+      return String(nested.code);
+    }
+  }
+  if (Array.isArray(row.errors) && row.errors[0] && typeof row.errors[0] === "object") {
+    const first = row.errors[0] as Record<string, unknown>;
+    if (typeof first.code === "string" || typeof first.code === "number") {
+      return String(first.code);
+    }
+    if (typeof first.status === "string" || typeof first.status === "number") {
+      return String(first.status);
+    }
+  }
+  return undefined;
+}
+
 function extractErrorMessage(body: unknown, fallback: string): string {
   if (!body || typeof body !== "object") return fallback;
   const row = body as Record<string, unknown>;
@@ -239,9 +285,21 @@ function extractErrorMessage(body: unknown, fallback: string): string {
   }
   if (Array.isArray(row.errors) && row.errors[0] && typeof row.errors[0] === "object") {
     const first = row.errors[0] as Record<string, unknown>;
+    if (typeof first.detail === "string" && first.detail.trim()) return first.detail.trim();
     if (typeof first.message === "string" && first.message.trim()) return first.message.trim();
+    if (typeof first.title === "string" && first.title.trim()) return first.title.trim();
   }
   return fallback;
+}
+
+function isNotFoundError(body: unknown, httpStatus?: number): boolean {
+  if (httpStatus === 404) return true;
+  const code = extractErrorCode(body)?.toLowerCase();
+  if (code === "404" || code === "150004" || code === "tracking_not_found") return true;
+  const message = extractErrorMessage(body, "").toLowerCase();
+  return /not found|no record|no tracking|status update is not yet available|does not exist/i.test(
+    message,
+  );
 }
 
 function mapHttpError(
@@ -258,24 +316,15 @@ function mapHttpError(
       retryable: false,
     });
   }
-  if (status === 404) {
+  if (isNotFoundError(body, status)) {
     return new TrackError("not_found", message || `Tracking number not found: ${trackingNumber}`, {
-      status,
+      status: status || 404,
       carrier: "usps",
       trackingNumber,
       retryable: false,
     });
   }
   if (status === 400) {
-    const lower = message.toLowerCase();
-    if (/not found|no record|invalid tracking|does not exist|unavailable/i.test(lower)) {
-      return new TrackError("not_found", message, {
-        status,
-        carrier: "usps",
-        trackingNumber,
-        retryable: false,
-      });
-    }
     return new TrackError("invalid_input", message, {
       status,
       carrier: "usps",
@@ -307,6 +356,81 @@ function mapHttpError(
   });
 }
 
+function mapItemError(item: UspsTrackingDetail, trackingNumber: string): TrackError {
+  const errBody = item.error ?? item;
+  if (isNotFoundError(errBody, 404)) {
+    return new TrackError(
+      "not_found",
+      extractErrorMessage(errBody, `Tracking number not found: ${trackingNumber}`),
+      {
+        status: 404,
+        carrier: "usps",
+        trackingNumber,
+        retryable: false,
+      },
+    );
+  }
+  return new TrackError(
+    "upstream",
+    extractErrorMessage(errBody, "USPS tracking item error"),
+    {
+      carrier: "usps",
+      trackingNumber,
+      retryable: false,
+    },
+  );
+}
+
+/**
+ * v3r2 returns a JSON array of per-number results (HTTP 200 or 207).
+ * Also accept a single object or `{ trackingResults: [...] }` for resilience.
+ */
+export function unwrapUspsTrackingResponse(
+  body: unknown,
+  trackingNumber: string,
+): UspsTrackingDetail {
+  if (Array.isArray(body)) {
+    if (body.length === 0) {
+      throw new TrackError("not_found", `Tracking number not found: ${trackingNumber}`, {
+        carrier: "usps",
+        trackingNumber,
+        retryable: false,
+        status: 404,
+      });
+    }
+    const match =
+      body.find(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          asOptionalString((item as UspsTrackingDetail).trackingNumber)?.toUpperCase() ===
+            trackingNumber.toUpperCase(),
+      ) ?? body[0];
+    if (!match || typeof match !== "object") {
+      throw new TrackError("upstream", "USPS tracking response item was empty", {
+        carrier: "usps",
+        trackingNumber,
+        retryable: true,
+      });
+    }
+    return match as UspsTrackingDetail;
+  }
+
+  if (body && typeof body === "object") {
+    const row = body as Record<string, unknown>;
+    if (Array.isArray(row.trackingResults)) {
+      return unwrapUspsTrackingResponse(row.trackingResults, trackingNumber);
+    }
+    return body as UspsTrackingDetail;
+  }
+
+  throw new TrackError("upstream", "USPS tracking response was empty", {
+    carrier: "usps",
+    trackingNumber,
+    retryable: true,
+  });
+}
+
 async function readJsonBody(response: Response): Promise<unknown> {
   const text = await response.text();
   if (!text) return undefined;
@@ -318,7 +442,7 @@ async function readJsonBody(response: Response): Promise<unknown> {
 }
 
 /**
- * Live USPS Tracking API v3 provider (OAuth client_credentials).
+ * Live USPS Tracking API v3r2 provider (OAuth client_credentials).
  * Enabled when USPS_CLIENT_ID and USPS_CLIENT_SECRET are set.
  * Never logs tokens or secrets.
  */
@@ -372,7 +496,10 @@ export function createUspsProvider(options: UspsProviderOptions = {}): TrackProv
       };
     } catch (err) {
       if (err instanceof TrackError) throw err;
-      if (err instanceof Error && (/aborted|timeout|TimeoutError/i.test(err.name) || /aborted|timeout/i.test(err.message))) {
+      if (
+        err instanceof Error &&
+        (/aborted|timeout|TimeoutError/i.test(err.name) || /aborted|timeout/i.test(err.message))
+      ) {
         throw new TrackError("timeout", "USPS OAuth request timed out", {
           carrier: "usps",
           retryable: true,
@@ -389,38 +516,42 @@ export function createUspsProvider(options: UspsProviderOptions = {}): TrackProv
     }
   }
 
-  async function fetchTracking(
+  async function fetchTrackingV3r2(
     creds: UspsCredentials,
     accessToken: string,
     trackingNumber: string,
   ): Promise<UspsTrackingDetail> {
-    const url = `${creds.baseUrl}${TRACKING_PATH}/${encodeURIComponent(trackingNumber)}?expand=DETAIL`;
+    const url = `${creds.baseUrl}${TRACKING_V3R2_PATH}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), httpTimeoutMs);
     try {
       const response = await fetchImpl(url, {
-        method: "GET",
+        method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: "application/json",
+          "Content-Type": "application/json",
         },
+        // Official Tracking 3.2: JSON array of { trackingNumber, optional mailingDate, destinationZIPCode }.
+        body: JSON.stringify([{ trackingNumber }]),
         signal: controller.signal,
       });
       const body = await readJsonBody(response);
-      if (!response.ok) {
+      // 200 = all ok; 207 = multi-status with per-item errors embedded.
+      if (!response.ok && response.status !== 207) {
         throw mapHttpError(response.status, body, trackingNumber);
       }
-      if (!body || typeof body !== "object") {
-        throw new TrackError("upstream", "USPS tracking response was empty", {
-          carrier: "usps",
-          trackingNumber,
-          retryable: true,
-        });
+      const item = unwrapUspsTrackingResponse(body, trackingNumber);
+      if (item.error) {
+        throw mapItemError(item, trackingNumber);
       }
-      return body as UspsTrackingDetail;
+      return item;
     } catch (err) {
       if (err instanceof TrackError) throw err;
-      if (err instanceof Error && (/aborted|timeout|TimeoutError/i.test(err.name) || /aborted|timeout/i.test(err.message))) {
+      if (
+        err instanceof Error &&
+        (/aborted|timeout|TimeoutError/i.test(err.name) || /aborted|timeout/i.test(err.message))
+      ) {
         throw new TrackError("timeout", "USPS tracking request timed out", {
           carrier: "usps",
           trackingNumber,
@@ -463,23 +594,27 @@ export function createUspsProvider(options: UspsProviderOptions = {}): TrackProv
       const raw = await oauthCache.withAccessToken(
         "usps",
         () => fetchToken(creds),
-        (accessToken) => fetchTracking(creds, accessToken, normalized),
+        (accessToken) => fetchTrackingV3r2(creds, accessToken, normalized),
       );
       return this.normalize(raw, normalized);
     },
 
     normalize(raw: unknown, trackingNumber: string): TrackingResult {
-      if (!raw || typeof raw !== "object") {
+      // Allow callers/tests to pass either a bare item or a v3r2 array envelope.
+      const detail =
+        Array.isArray(raw) || (raw && typeof raw === "object" && "trackingResults" in (raw as object))
+          ? unwrapUspsTrackingResponse(raw, trackingNumber)
+          : (raw as UspsTrackingDetail);
+
+      if (!detail || typeof detail !== "object") {
         throw new TrackError("upstream", "USPS normalize expected an object payload", {
           trackingNumber,
           carrier: "usps",
         });
       }
-      const detail = raw as UspsTrackingDetail;
 
-      // Some error bodies still return HTTP 200 with an error envelope.
-      if (detail.error && !detail.trackingNumber && !detail.status && !detail.trackingEvents) {
-        throw mapHttpError(404, detail, trackingNumber);
+      if (detail.error) {
+        throw mapItemError(detail, trackingNumber);
       }
 
       const events = Array.isArray(detail.trackingEvents)
@@ -492,8 +627,19 @@ export function createUspsProvider(options: UspsProviderOptions = {}): TrackProv
         asOptionalString(detail.statusCategory);
       const status = mapUspsStatus(detail.status, detail.statusCategory);
 
-      const mailClass = asOptionalString(detail.mailClass);
-      const service = mailClass ? stripHtml(mailClass) : undefined;
+      let service: string | undefined;
+      if (typeof detail.mailClass === "string" && detail.mailClass.trim()) {
+        service = stripHtml(detail.mailClass);
+      } else if (Array.isArray(detail.services)) {
+        const joined = detail.services
+          .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          .map(stripHtml)
+          .filter(Boolean)
+          .join(", ");
+        if (joined) service = joined;
+      } else if (typeof detail.services === "string" && detail.services.trim()) {
+        service = stripHtml(detail.services);
+      }
 
       const lastLocation =
         (events[0]?.location ? events[0].location : undefined) ??

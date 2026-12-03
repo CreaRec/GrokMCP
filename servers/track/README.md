@@ -1,6 +1,6 @@
 # Track MCP
 
-Package tracking MCP server (FedEx / UPS / USPS). Ships the MCP `track` tool, carrier auto-detect, unified response model, provider registry, OAuth token cache, short result cache, and retries. Live **USPS** provider is included (CRE-26). FedEx (CRE-24) and UPS (CRE-25) providers are follow-ups.
+Package tracking MCP server (FedEx / UPS / USPS). Ships the MCP `track` tool, carrier auto-detect, unified response model, provider registry, OAuth token cache, short result cache, and retries. Live **USPS Tracking v3r2** provider is included (CRE-26). FedEx (CRE-24) and UPS (CRE-25) providers are follow-ups.
 
 ## Tools
 
@@ -44,8 +44,8 @@ OpenTelemetry variables match other GrokMCP servers (`OTEL_EXPORTER_OTLP_ENDPOIN
 ### USPS notes
 
 - OAuth: `POST {USPS_BASE_URL}/oauth2/v3/token` with JSON `{grant_type, client_id, client_secret}`; token cached (~8h) with refresh-before-expiry and one retry on HTTP 401.
-- Tracking: `GET {USPS_BASE_URL}/tracking/v3/tracking/{trackingNumber}?expand=DETAIL` (Bearer). Read-only.
-- Keys: [USPS Getting Started](https://developers.usps.com/getting-started) → My Apps → Consumer Key / Secret. Examples: [USPS/api-examples](https://github.com/USPS/api-examples).
+- Tracking (default): `POST {USPS_BASE_URL}/tracking/v3r2/tracking` with JSON body `[{"trackingNumber":"..."}]` (Bearer). Response is an array of per-number results; per-item errors (e.g. code `150004`) map to `not_found`. New USPS apps only get Tracking **v3r2** scope — legacy `GET /tracking/v3/...` returns `invalid_oauth_scope`. Read-only.
+- Keys: [USPS Getting Started](https://developers.usps.com/getting-started) → My Apps → Consumer Key / Secret. Spec/examples: [Tracking 3.2](https://developers.usps.com/trackingv3r2), [USPS/api-examples](https://github.com/USPS/api-examples).
 
 ## Development
 
