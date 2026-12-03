@@ -13,6 +13,7 @@ GrokMCP/
 │   ├── print/            # Home CUPS / HP LaserJet print MCP
 │   ├── findvid/          # Findvid Telegram search → forward to downloader
 │   ├── telegram/         # Owner Telegram archive search (tg-search API)
+│   ├── media/            # Home media stack (Sonarr/Radarr/Prowlarr/qBittorrent)
 │   ├── synology/         # Synology semantic search MCP
 │   └── synology-indexer/ # Synology indexer daemon (not MCP)
 ├── docker-compose.yml    # Production deployment
@@ -87,6 +88,17 @@ Search-only access to the owner's Telegram archive via the local tg-search API. 
 - `telegram_search` — hybrid search (query, optional chat filter, date range, limit) returning snippets and Telegram links
 
 **Env:** `TG_SEARCH_API_URL` (default `http://100.118.169.52:8787`), `TG_SEARCH_API_TOKEN`; port **8798**
+
+### [Media stack](./servers/media/)
+
+Search and queue downloads on the owner's home media stack (Sonarr / Radarr / Prowlarr / qBittorrent; optional Seerr status).
+
+**Tools:**
+- `media_lookup` / `media_library` / `media_options` / `media_add`
+- `release_search` / `arr_release_search` / `release_grab`
+- `queue_status` / `manual_import` / `media_delete` (destructive; requires `confirm: true`)
+
+**Env:** `SONARR_*`, `RADARR_*`, `PROWLARR_*`, `QBIT_*` (secrets in `/home/grok/media-mcp/media.env`); port **8801**
 
 ## Adding a New Server
 

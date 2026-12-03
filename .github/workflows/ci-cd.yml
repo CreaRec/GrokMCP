@@ -18,6 +18,7 @@ env:
   PRINT_IMAGE: ghcr.io/crearec/grok-mcp-print
   FINDVID_IMAGE: ghcr.io/crearec/grok-mcp-findvid
   TELEGRAM_IMAGE: ghcr.io/crearec/grok-mcp-telegram
+  MEDIA_IMAGE: ghcr.io/crearec/grok-mcp-media
   GRAFANA_IMAGE: ghcr.io/crearec/grok-mcp-grafana
   DEPLOY_DIR: /home/crearec/grok-mcp
 
@@ -35,6 +36,7 @@ jobs:
       print: ${{ steps.filter.outputs.print }}
       findvid: ${{ steps.filter.outputs.findvid }}
       telegram: ${{ steps.filter.outputs.telegram }}
+      media: ${{ steps.filter.outputs.media }}
       grafana: ${{ steps.filter.outputs.grafana }}
       compose: ${{ steps.filter.outputs.compose }}
       ci: ${{ steps.filter.outputs.ci }}
@@ -59,6 +61,8 @@ jobs:
               - 'servers/findvid/**'
             telegram:
               - 'servers/telegram/**'
+            media:
+              - 'servers/media/**'
             grafana:
               - 'servers/grafana-mcp/**'
             compose:
@@ -271,6 +275,48 @@ jobs:
           context: servers/telegram
           push: false
           tags: ${{ env.TELEGRAM_IMAGE }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          secrets: |
+            NODE_AUTH_TOKEN=${{ secrets.GITHUB_TOKEN }}
+
+  test-media:
+    runs-on: ubuntu-latest
+    needs: changes
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: servers/media/package-lock.json
+          registry-url: https://npm.pkg.github.com
+          scope: "@crearec"
+
+      - name: Install dependencies
+        working-directory: servers/media
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run tests
+        working-directory: servers/media
+        run: npm test
+
+      - uses: docker/setup-buildx-action@v4
+        if: needs.changes.outputs.media == 'true'
+
+      - name: Build media image (no push)
+        if: needs.changes.outputs.media == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: servers/media
+          push: false
+          tags: ${{ env.MEDIA_IMAGE }}:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
           secrets: |
@@ -710,6 +756,48 @@ jobs:
           secrets: |
             NODE_AUTH_TOKEN=${{ secrets.GITHUB_TOKEN }}
 
+  publish-media:
+    runs-on: ubuntu-latest
+    needs: [test-media, changes]
+    if: >-
+      github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && needs.changes.outputs.media == 'true'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: meta
+        run: |
+          SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-7)"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tags=${{ env.MEDIA_IMAGE }}:main,${{ env.MEDIA_IMAGE }}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: servers/media
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          secrets: |
+            NODE_AUTH_TOKEN=${{ secrets.GITHUB_TOKEN }}
+
   publish-grafana:
     runs-on: ubuntu-latest
     needs: [test-grafana, changes]
@@ -752,7 +840,7 @@ jobs:
 
   deploy:
     runs-on: ubuntu-latest
-    needs: [test-apple-calendar, test-synology, test-synology-indexer, test-utilities, test-print, test-findvid, test-telegram, test-grafana, changes, publish-apple-calendar, publish-synology, publish-synology-indexer, publish-utilities, publish-print, publish-findvid, publish-telegram, publish-grafana]
+    needs: [test-apple-calendar, test-synology, test-synology-indexer, test-utilities, test-print, test-findvid, test-telegram, test-media, test-grafana, changes, publish-apple-calendar, publish-synology, publish-synology-indexer, publish-utilities, publish-print, publish-findvid, publish-telegram, publish-media, publish-grafana]
     if: >-
       always()
       && !cancelled()
@@ -764,6 +852,7 @@ jobs:
       && needs.test-print.result == 'success'
       && needs.test-findvid.result == 'success'
       && needs.test-telegram.result == 'success'
+      && needs.test-media.result == 'success'
       && needs.test-grafana.result == 'success'
       && (needs.publish-apple-calendar.result == 'success' || needs.publish-apple-calendar.result == 'skipped')
       && (needs.publish-synology.result == 'success' || needs.publish-synology.result == 'skipped')
@@ -772,6 +861,7 @@ jobs:
       && (needs.publish-print.result == 'success' || needs.publish-print.result == 'skipped')
       && (needs.publish-findvid.result == 'success' || needs.publish-findvid.result == 'skipped')
       && (needs.publish-telegram.result == 'success' || needs.publish-telegram.result == 'skipped')
+      && (needs.publish-media.result == 'success' || needs.publish-media.result == 'skipped')
       && (needs.publish-grafana.result == 'success' || needs.publish-grafana.result == 'skipped')
       && (
         github.event_name == 'workflow_dispatch'
@@ -785,6 +875,7 @@ jobs:
             || needs.changes.outputs.print == 'true'
             || needs.changes.outputs.findvid == 'true'
             || needs.changes.outputs.telegram == 'true'
+            || needs.changes.outputs.media == 'true'
             || needs.changes.outputs.grafana == 'true'
             || needs.changes.outputs.compose == 'true'
             || needs.changes.outputs.ci == 'true'
@@ -823,6 +914,7 @@ jobs:
           PRINT_CHANGED: ${{ needs.changes.outputs.print }}
           FINDVID_CHANGED: ${{ needs.changes.outputs.findvid }}
           TELEGRAM_CHANGED: ${{ needs.changes.outputs.telegram }}
+          MEDIA_CHANGED: ${{ needs.changes.outputs.media }}
           GRAFANA_CHANGED: ${{ needs.changes.outputs.grafana }}
           COMPOSE_CHANGED: ${{ needs.changes.outputs.compose }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -852,7 +944,9 @@ jobs:
           # Always pull floating :main for MCP app images from GHCR (no SHA pins).
           # Skip Docker Hub third-party images (synology-db/pgvector) unless synology*
           # or compose changed — Hub TLS flakes otherwise block unrelated deploys.
-          PULL_SERVICES=(apple-calendar grafana-mcp synology-mcp synology-indexer utilities findvid telegram print)
+          # media.env is optional (compose required: false); service starts and tools report
+          # missing config until /home/grok/media-mcp/media.env exists.
+          PULL_SERVICES=(apple-calendar grafana-mcp synology-mcp synology-indexer utilities findvid telegram media print)
           if [ '${SYNOLOGY_CHANGED}' = 'true' ] || [ '${SYNOLOGY_INDEXER_CHANGED}' = 'true' ] || [ '${COMPOSE_CHANGED}' = 'true' ]; then
             PULL_SERVICES+=(synology-db)
           fi
@@ -894,6 +988,9 @@ jobs:
           if [ '${TELEGRAM_CHANGED}' = 'true' ]; then
             docker compose logs --tail=30 telegram || true
           fi
+          if [ '${MEDIA_CHANGED}' = 'true' ]; then
+            docker compose logs --tail=30 media || true
+          fi
           if [ '${GRAFANA_CHANGED}' = 'true' ]; then
             docker compose logs --tail=30 grafana-mcp || true
           fi
@@ -904,13 +1001,13 @@ jobs:
 
   ghcr_cleanup:
     runs-on: ubuntu-latest
-    needs: [publish-apple-calendar, publish-synology, publish-synology-indexer, publish-utilities, publish-print, publish-findvid, publish-telegram, publish-grafana]
+    needs: [publish-apple-calendar, publish-synology, publish-synology-indexer, publish-utilities, publish-print, publish-findvid, publish-telegram, publish-media, publish-grafana]
     if: >-
       always()
       && !cancelled()
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
-      && (needs.publish-apple-calendar.result == 'success' || needs.publish-synology.result == 'success' || needs.publish-synology-indexer.result == 'success' || needs.publish-utilities.result == 'success' || needs.publish-print.result == 'success' || needs.publish-findvid.result == 'success' || needs.publish-telegram.result == 'success' || needs.publish-grafana.result == 'success')
+      && (needs.publish-apple-calendar.result == 'success' || needs.publish-synology.result == 'success' || needs.publish-synology-indexer.result == 'success' || needs.publish-utilities.result == 'success' || needs.publish-print.result == 'success' || needs.publish-findvid.result == 'success' || needs.publish-telegram.result == 'success' || needs.publish-media.result == 'success' || needs.publish-grafana.result == 'success')
     concurrency:
       group: ghcr-cleanup
       cancel-in-progress: false
@@ -989,6 +1086,17 @@ jobs:
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           packages: grok-mcp-telegram
+          delete-tags: sha-*
+          keep-n-tagged: "10"
+          exclude-tags: main
+          delete-untagged: true
+          delete-orphaned-images: true
+
+      - name: Prune grok-mcp-media (keep 10 sha-*)
+        if: needs.publish-media.result == 'success'
+        uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          packages: grok-mcp-media
           delete-tags: sha-*
           keep-n-tagged: "10"
           exclude-tags: main

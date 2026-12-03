@@ -1,0 +1,425 @@
+import { describe, expect, it, vi } from "vitest";
+import type { MediaConfig } from "./config.js";
+import {
+  arrReleaseSearch,
+  manualImport,
+  mediaAdd,
+  mediaDelete,
+  mediaLibrary,
+  mediaLookup,
+  mediaOptions,
+  queueStatus,
+  releaseGrab,
+  releaseSearch,
+} from "./tools.js";
+
+const baseConfig: MediaConfig = {
+  sonarrUrl: "http://sonarr.test",
+  sonarrApiKey: "sonarr-key",
+  radarrUrl: "http://radarr.test",
+  radarrApiKey: "radarr-key",
+  prowlarrUrl: "http://prowlarr.test",
+  prowlarrApiKey: "prowlarr-key",
+  qbitUrl: "http://qbit.test",
+  qbitUsername: "qb",
+  qbitPassword: "secret",
+  seerrUrl: null,
+  seerrApiKey: null,
+  timeoutMs: 5_000,
+};
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+describe("media_lookup", () => {
+  it("queries Sonarr and Radarr and marks library matches", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v3/series")) {
+        return jsonResponse([{ id: 10, tvdbId: 111, title: "Show", monitored: true }]);
+      }
+      if (url.includes("/series/lookup")) {
+        return jsonResponse([
+          {
+            title: "Show",
+            year: 2020,
+            tvdbId: 111,
+            overview: "A long overview ".repeat(20),
+            seasons: [{ seasonNumber: 1 }, { seasonNumber: 2 }],
+          },
+        ]);
+      }
+      if (url.endsWith("/api/v3/movie")) {
+        return jsonResponse([]);
+      }
+      if (url.includes("/movie/lookup")) {
+        return jsonResponse([
+          { title: "Film", year: 2021, tmdbId: 55, imdbId: "tt1", overview: "ok" },
+        ]);
+      }
+      throw new Error(`unexpected ${url}`);
+    }) as unknown as typeof fetch;
+
+    const result = await mediaLookup(
+      { query: "Show", kind: "auto" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.series?.[0]).toMatchObject({
+      title: "Show",
+      tvdbId: 111,
+      inLibrary: true,
+      id: 10,
+      seasonsCount: 2,
+    });
+    expect(String((result.series?.[0] as { overview: string }).overview).length).toBeLessThanOrEqual(
+      221,
+    );
+    expect(result.movies?.[0]).toMatchObject({ title: "Film", tmdbId: 55, inLibrary: false });
+  });
+});
+
+describe("media_library", () => {
+  it("filters library titles", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v3/series")) {
+        return jsonResponse([
+          {
+            id: 1,
+            title: "Alpha",
+            year: 2010,
+            monitored: true,
+            tvdbId: 1,
+            statistics: { episodeFileCount: 2, episodeCount: 5, sizeOnDisk: 2e9 },
+          },
+          {
+            id: 2,
+            title: "Beta",
+            year: 2011,
+            monitored: false,
+            tvdbId: 2,
+            statistics: { episodeFileCount: 0, episodeCount: 1, sizeOnDisk: 0 },
+          },
+        ]);
+      }
+      if (url.endsWith("/api/v3/movie")) {
+        return jsonResponse([
+          {
+            id: 9,
+            title: "Alpha Movie",
+            year: 2012,
+            monitored: true,
+            tmdbId: 9,
+            hasFile: true,
+            sizeOnDisk: 1e9,
+          },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await mediaLibrary(
+      { query: "Alpha", kind: "all" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.series).toHaveLength(1);
+    expect(result.movies).toHaveLength(1);
+    expect(result.series?.[0]).toMatchObject({ title: "Alpha", episodeFileCount: 2 });
+  });
+});
+
+describe("release_search", () => {
+  it("filters and sorts Prowlarr results by seeders", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(url).toContain("/api/v1/search?");
+      expect(url).toContain("query=dune");
+      return jsonResponse([
+        {
+          guid: "a",
+          indexerId: 1,
+          indexer: "RuTracker",
+          title: "Dune 1080p Rus",
+          size: 8e9,
+          seeders: 5,
+          leechers: 1,
+          publishDate: "2024-01-01",
+          infoUrl: "http://i/a",
+        },
+        {
+          guid: "b",
+          indexerId: 2,
+          indexer: "Kinozal",
+          title: "Dune 2160p Eng",
+          size: 20e9,
+          seeders: 50,
+          leechers: 2,
+          publishDate: "2024-02-01",
+          infoUrl: "http://i/b",
+        },
+        {
+          guid: "c",
+          indexerId: 1,
+          indexer: "RuTracker",
+          title: "Dune 2160p Рус",
+          size: 18e9,
+          seeders: 40,
+          leechers: 3,
+          publishDate: "2024-03-01",
+          infoUrl: "http://i/c",
+        },
+      ]);
+    }) as unknown as typeof fetch;
+
+    const result = await releaseSearch(
+      { query: "dune", quality: "2160p", language: "Рус", minSeeders: 10 },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.count).toBe(1);
+    expect(result.results[0].guid).toBe("c");
+    expect(result.results[0].sizeGb).toBe(18);
+  });
+});
+
+describe("arr_release_search", () => {
+  it("calls Sonarr interactive release search", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(url).toContain("/api/v3/release?seriesId=3&seasonNumber=1");
+      return jsonResponse([
+        {
+          guid: "g1",
+          indexerId: 7,
+          title: "S01",
+          size: 1e9,
+          seeders: 2,
+          quality: { quality: { name: "WEBDL-1080p" } },
+          rejections: ["Sample"],
+        },
+      ]);
+    }) as unknown as typeof fetch;
+
+    const result = await arrReleaseSearch(
+      { via: "sonarr", seriesId: 3, seasonNumber: 1 },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.results[0]).toMatchObject({
+      guid: "g1",
+      quality: "WEBDL-1080p",
+      rejections: ["Sample"],
+    });
+  });
+});
+
+describe("media_options / media_add", () => {
+  it("lists options and adds a movie with defaults", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/qualityprofile")) return jsonResponse([{ id: 2, name: "HD" }]);
+      if (url.includes("/rootfolder")) {
+        return jsonResponse([{ id: 1, path: "/movies", freeSpace: 5e12 }]);
+      }
+      if (url.includes("/tag")) return jsonResponse([{ id: 1, label: "home" }]);
+      if (url.includes("/downloadclient")) {
+        return jsonResponse([{ id: 1, name: "qbit", enable: true }]);
+      }
+      if (url.includes("/movie/lookup/tmdb")) {
+        return jsonResponse({
+          title: "Dune",
+          titleSlug: "dune",
+          tmdbId: 438631,
+          year: 2021,
+          images: [],
+        });
+      }
+      if (url.endsWith("/api/v3/movie") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        expect(body.qualityProfileId).toBe(2);
+        expect(body.rootFolderPath).toBe("/movies");
+        expect(body.addOptions.searchForMovie).toBe(true);
+        return jsonResponse({ id: 99, title: "Dune", tmdbId: 438631 });
+      }
+      throw new Error(`${init?.method ?? "GET"} ${url}`);
+    }) as unknown as typeof fetch;
+
+    const options = await mediaOptions({
+      config: { ...baseConfig, sonarrApiKey: "" },
+      fetchImpl,
+    });
+    expect(options.radarr?.qualityProfiles[0].name).toBe("HD");
+
+    const added = await mediaAdd(
+      { kind: "movie", tmdbId: 438631, searchNow: true },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(added).toMatchObject({ kind: "movie", id: 99, tmdbId: 438631 });
+  });
+});
+
+describe("release_grab", () => {
+  it("posts grab via Prowlarr", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("http://prowlarr.test/api/v1/search");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ guid: "g", indexerId: 4 });
+      expect((init?.headers as Record<string, string>)["X-Api-Key"]).toBe("prowlarr-key");
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+
+    const result = await releaseGrab(
+      { via: "prowlarr", guid: "g", indexerId: 4 },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.grabbed).toBe(true);
+  });
+});
+
+describe("queue_status", () => {
+  it("aggregates arr queues and qBittorrent torrents with SID login", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/api/v3/queue")) {
+        const source = url.includes("sonarr") ? "Sonarr Show" : "Radarr Film";
+        return jsonResponse({
+          records: [
+            {
+              id: 1,
+              title: source,
+              status: "downloading",
+              trackedDownloadState: "downloading",
+              size: 1000,
+              sizeleft: 250,
+              timeleft: "00:10:00",
+              errorMessage: null,
+              downloadId: "abc",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/v2/auth/login")) {
+        expect(String(init?.body)).toContain("username=qb");
+        // never assert password value in logs; just ensure form posted
+        expect(String(init?.body)).toContain("password=");
+        return new Response("Ok.", {
+          status: 200,
+          headers: { "set-cookie": "SID=cookie-value; Path=/" },
+        });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        expect((init?.headers as Record<string, string>).Cookie).toBe("SID=cookie-value");
+        return jsonResponse([
+          {
+            hash: "deadbeef",
+            name: "Torrent Name",
+            state: "downloading",
+            progress: 0.5,
+            dlspeed: 1024,
+            eta: 60,
+            size: 2e9,
+            category: "tv",
+          },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await queueStatus({}, { config: baseConfig, fetchImpl });
+    expect(result.sonarr?.[0]).toMatchObject({ title: "Sonarr Show", progress: 75 });
+    expect(result.qbit?.[0]).toMatchObject({
+      hash: "deadbeef",
+      progress: 50,
+      sizeGb: 2,
+    });
+  });
+
+  it("re-logins qBittorrent on 403", async () => {
+    let loginCount = 0;
+    let infoCalls = 0;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v2/auth/login")) {
+        loginCount += 1;
+        return new Response("Ok.", {
+          status: 200,
+          headers: { "set-cookie": `SID=sid-${loginCount}; Path=/` },
+        });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        infoCalls += 1;
+        if (infoCalls === 1) {
+          return new Response("Forbidden", { status: 403, statusText: "Forbidden" });
+        }
+        return jsonResponse([]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await queueStatus(
+      { source: "qbit" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.qbit).toEqual([]);
+    expect(loginCount).toBe(2);
+  });
+});
+
+describe("manual_import", () => {
+  it("lists candidates without leaking raw payload internals beyond trimmed fields", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(url).toContain("folder=%2Fdownloads");
+      return jsonResponse([
+        {
+          path: "/downloads/a.mkv",
+          name: "a.mkv",
+          size: 1e9,
+          quality: { quality: { name: "Bluray-1080p" } },
+          seriesId: 1,
+          seasonNumber: 1,
+          episodes: [{ id: 11 }],
+          rejections: [],
+          downloadId: "d1",
+          secretField: "should-stay-in-raw-only",
+        },
+      ]);
+    }) as unknown as typeof fetch;
+
+    const result = await manualImport(
+      { via: "sonarr", mode: "list", folder: "/downloads" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.mode).toBe("list");
+    const listed = result as {
+      mode: "list";
+      candidates: Array<Record<string, unknown>>;
+    };
+    expect(listed.candidates[0]).toMatchObject({
+      path: "/downloads/a.mkv",
+      quality: "Bluray-1080p",
+      episodes: [11],
+    });
+    expect(listed.candidates[0]).not.toHaveProperty("raw");
+    expect(listed.candidates[0]).not.toHaveProperty("secretField");
+  });
+});
+
+describe("media_delete", () => {
+  it("previews without confirm and deletes when confirm=true", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method).toBe("DELETE");
+      expect(url).toContain("/api/v3/series/5?deleteFiles=false");
+      return new Response("", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const preview = await mediaDelete(
+      { target: "series", id: 5 },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(preview.deleted).toBe(false);
+    expect(preview.confirmRequired).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const done = await mediaDelete(
+      { target: "series", id: 5, confirm: true },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(done.deleted).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+});
