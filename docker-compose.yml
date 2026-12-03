@@ -280,12 +280,9 @@ services:
     environment:
       - PORT=8801
       - HOST=0.0.0.0
-      - SONARR_URL=${SONARR_URL:-http://100.118.169.52:8989}
-      - RADARR_URL=${RADARR_URL:-http://100.118.169.52:7878}
-      - PROWLARR_URL=${PROWLARR_URL:-http://100.118.169.52:9696}
-      - QBIT_URL=${QBIT_URL:-http://100.118.169.52:8080}
-      - SEERR_URL=${SEERR_URL:-}
-      # API keys / qbit credentials come from env_file only (do not interpolate secrets here).
+      # Upstream URLs (SONARR_URL/RADARR_URL/PROWLARR_URL/QBIT_URL/SEERR_URL) and API keys /
+      # qbit credentials come from env_file only. Do not interpolate them here: an empty
+      # ${VAR:-} (or host .env blank) would override media.env. Code defaults cover missing URLs.
       - MEDIA_HTTP_TIMEOUT_MS=${MEDIA_HTTP_TIMEOUT_MS:-30000}
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://alloy:4318}
       - OTEL_SERVICE_NAME=${MEDIA_OTEL_SERVICE_NAME:-media}
