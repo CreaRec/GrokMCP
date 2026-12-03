@@ -1,6 +1,7 @@
 import { TrackError } from "./errors.js";
 import type { TrackProvider } from "./provider.js";
 import { createStubProvider } from "./providers/stub.js";
+import { createUspsProvider } from "./providers/usps.js";
 import type { Carrier } from "./types.js";
 
 export interface ProviderRegistry {
@@ -15,8 +16,9 @@ export interface ProviderRegistry {
 
 export interface CreateRegistryOptions {
   /**
-   * Extra providers to register (e.g. future FedEx/UPS/USPS modules).
+   * Extra providers to register (e.g. future FedEx/UPS modules).
    * Only those with isConfigured() === true are used for tracking.
+   * Built-in USPS is registered automatically unless already present.
    */
   providers?: TrackProvider[];
   /**
@@ -24,6 +26,8 @@ export interface CreateRegistryOptions {
    * Tests should pass includeStub: true explicitly.
    */
   includeStub?: boolean;
+  /** When false, skip auto-registering the built-in USPS provider. Default: true. */
+  includeUsps?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -34,16 +38,21 @@ function envFlag(env: NodeJS.ProcessEnv, name: string): boolean {
 
 /**
  * Build the provider registry.
- * Real carrier providers (CRE-24/25/26) should be passed via `providers`
- * once implemented; they activate only when their env creds exist.
+ * Built-in USPS (CRE-26) is registered automatically and activates when
+ * USPS_CLIENT_ID + USPS_CLIENT_SECRET are set. FedEx/UPS land in CRE-24/25.
  */
 export function createRegistry(options: CreateRegistryOptions = {}): ProviderRegistry {
   const env = options.env ?? process.env;
   const includeStub =
     options.includeStub ??
     (envFlag(env, "TRACK_STUB_ENABLED") || env.NODE_ENV === "test");
+  const includeUsps = options.includeUsps ?? true;
 
   const providers: TrackProvider[] = [...(options.providers ?? [])];
+  const hasUsps = providers.some((p) => p.id === "usps");
+  if (includeUsps && !hasUsps) {
+    providers.push(createUspsProvider({ env }));
+  }
   if (includeStub) {
     providers.push(createStubProvider({ env, forceEnabled: true }));
   }

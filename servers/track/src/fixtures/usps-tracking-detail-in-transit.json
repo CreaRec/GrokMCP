@@ -1,0 +1,51 @@
+{
+  "destinationCity": "CEDAR RAPIDS",
+  "destinationState": "IA",
+  "destinationZIP": "52404",
+  "emailEnabled": "true",
+  "kahalaIndicator": "false",
+  "mailClass": "Priority Mail<SUP>®</SUP>",
+  "mailType": "DM",
+  "originCity": "RICHMOND",
+  "originState": "VA",
+  "originZIP": "23227",
+  "proofOfDeliveryEnabled": "false",
+  "restoreEnabled": "false",
+  "RRAMEnabled": "false",
+  "RREEnabled": "false",
+  "services": "USPS Tracking<SUP>®</SUP>",
+  "serviceTypeCode": "14",
+  "status": "USPS in possession of item",
+  "statusCategory": "Accepted",
+  "statusSummary": "USPS is now in possession of your item as of 7:31 am on August 2, 2023 in RICHMOND, VA 23227.",
+  "expectedDeliveryDate": "2023-08-05",
+  "trackingEvents": [
+    {
+      "eventType": "USPS in possession of item",
+      "eventTimestamp": "2023-08-02T07:31:00Z",
+      "eventCountry": null,
+      "eventCity": "RICHMOND",
+      "eventState": "VA",
+      "eventZIP": "23227",
+      "firm": null,
+      "name": null,
+      "authorizedAgent": "false",
+      "eventCode": "03",
+      "additionalProp": null
+    },
+    {
+      "eventType": "Shipping Label Created, USPS Awaiting Item",
+      "eventTimestamp": "2023-08-01T16:05:00Z",
+      "eventCountry": null,
+      "eventCity": "RICHMOND",
+      "eventState": "VA",
+      "eventZIP": "23227",
+      "firm": null,
+      "name": null,
+      "authorizedAgent": "false",
+      "eventCode": "GX",
+      "additionalProp": null
+    }
+  ],
+  "trackingNumber": "9400111899223397910390"
+}

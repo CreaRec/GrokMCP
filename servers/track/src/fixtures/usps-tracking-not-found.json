@@ -1,0 +1,15 @@
+{
+  "apiVersion": "/tracking/v3/",
+  "error": {
+    "code": "404",
+    "message": "A status update is not yet available on your package. It will be available when the shipper provides an update or the package is delivered to USPS.",
+    "errors": [
+      {
+        "status": "404",
+        "code": "TRACKING_NOT_FOUND",
+        "title": "Tracking information not found",
+        "detail": "No tracking record found for the supplied tracking number."
+      }
+    ]
+  }
+}

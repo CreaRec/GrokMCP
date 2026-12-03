@@ -1,0 +1,58 @@
+{
+  "destinationCity": "HOUSTON",
+  "destinationState": "TX",
+  "destinationZIP": "77002",
+  "mailClass": "Priority Mail<SUP>®</SUP>",
+  "mailType": "DM",
+  "originCity": "AUSTIN",
+  "originState": "TX",
+  "originZIP": "78701",
+  "services": "USPS Tracking<SUP>®</SUP>",
+  "serviceTypeCode": "14",
+  "status": "Delivered, In/At Mailbox",
+  "statusCategory": "Delivered",
+  "statusSummary": "Your item was delivered in or at the mailbox at 2:22 pm on December 1, 2026 in HOUSTON, TX 77002.",
+  "expectedDeliveryDate": null,
+  "trackingEvents": [
+    {
+      "eventType": "Delivered, In/At Mailbox",
+      "eventTimestamp": "2026-12-01T14:22:00-06:00",
+      "eventCountry": null,
+      "eventCity": "HOUSTON",
+      "eventState": "TX",
+      "eventZIP": "77002",
+      "firm": null,
+      "name": "J DOE",
+      "authorizedAgent": "false",
+      "eventCode": "01",
+      "additionalProp": null
+    },
+    {
+      "eventType": "Out for Delivery",
+      "eventTimestamp": "2026-12-01T08:01:00-06:00",
+      "eventCountry": null,
+      "eventCity": "HOUSTON",
+      "eventState": "TX",
+      "eventZIP": "77002",
+      "firm": null,
+      "name": null,
+      "authorizedAgent": "false",
+      "eventCode": "OF",
+      "additionalProp": null
+    },
+    {
+      "eventType": "Arrived at Post Office",
+      "eventTimestamp": "2026-12-01T06:40:00-06:00",
+      "eventCountry": null,
+      "eventCity": "HOUSTON",
+      "eventState": "TX",
+      "eventZIP": "77002",
+      "firm": null,
+      "name": null,
+      "authorizedAgent": "false",
+      "eventCode": "07",
+      "additionalProp": null
+    }
+  ],
+  "trackingNumber": "9400111899223344556677"
+}
