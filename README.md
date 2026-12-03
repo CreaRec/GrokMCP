@@ -14,7 +14,6 @@ GrokMCP/
 │   ├── findvid/          # Findvid Telegram search → forward to downloader
 │   ├── telegram/         # Owner Telegram archive search (tg-search API)
 │   ├── media/            # Home media stack (Sonarr/Radarr/Prowlarr/qBittorrent)
-│   ├── track/            # Package tracking (USPS live; FedEx/UPS TBD)
 │   ├── synology/         # Synology semantic search MCP
 │   └── synology-indexer/ # Synology indexer daemon (not MCP)
 ├── docker-compose.yml    # Production deployment
@@ -100,15 +99,6 @@ Search and queue downloads on the owner's home media stack (Sonarr / Radarr / Pr
 - `queue_status` / `manual_import` / `media_delete` (destructive; requires `confirm: true`)
 
 **Env:** `SONARR_*`, `RADARR_*`, `PROWLARR_*`, `QBIT_*`, optional `SEERR_*` (secrets in `/home/grok/media-mcp/media.env`; upstream URLs via env_file / code defaults, not compose `environment:`); port **8801**
-
-### [Track](./servers/track/)
-
-Package tracking MCP (carrier auto-detect, unified shipment model, provider registry, OAuth/result caches). Live **USPS** provider when `USPS_CLIENT_ID` + `USPS_CLIENT_SECRET` are set; FedEx/UPS are follow-ups. Local smoke can use `TRACK_STUB_ENABLED=1`.
-
-**Tools:**
-- `track` — track one or more numbers (optional `carrier`: fedex|ups|usps)
-
-**Env:** `USPS_CLIENT_ID`, `USPS_CLIENT_SECRET`, optional `USPS_BASE_URL` (TEM: `https://apis-tem.usps.com`); optional `TRACK_STUB_ENABLED`, cache/retry knobs; port **8802** (compose/deploy wiring TBD — CRE-38)
 
 ## Adding a New Server
 
