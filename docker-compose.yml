@@ -266,6 +266,42 @@ services:
       - default
       - lgtm
 
+  media:
+    image: ${MEDIA_IMAGE:-ghcr.io/crearec/grok-mcp-media}:main
+    container_name: grok-mcp-media
+    restart: unless-stopped
+    ports:
+      - "8801:8801"
+    env_file:
+      - .env
+      # API keys / qBittorrent password; readable by deploy user via ACL; never commit.
+      - path: /home/grok/media-mcp/media.env
+        required: false
+    environment:
+      - PORT=8801
+      - HOST=0.0.0.0
+      - SONARR_URL=${SONARR_URL:-http://100.118.169.52:8989}
+      - RADARR_URL=${RADARR_URL:-http://100.118.169.52:7878}
+      - PROWLARR_URL=${PROWLARR_URL:-http://100.118.169.52:9696}
+      - QBIT_URL=${QBIT_URL:-http://100.118.169.52:8080}
+      - SEERR_URL=${SEERR_URL:-}
+      # API keys / qbit credentials come from env_file only (do not interpolate secrets here).
+      - MEDIA_HTTP_TIMEOUT_MS=${MEDIA_HTTP_TIMEOUT_MS:-30000}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://alloy:4318}
+      - OTEL_SERVICE_NAME=${MEDIA_OTEL_SERVICE_NAME:-media}
+      - OTEL_SERVICE_NAMESPACE=${OTEL_SERVICE_NAMESPACE:-mcp}
+      - DEPLOY_ENV=${DEPLOY_ENV:-production}
+      - OTEL_SERVICE_VERSION=${MEDIA_OTEL_SERVICE_VERSION:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8801/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - default
+      - lgtm
+
   # Home MCP for Nikita’s agents only — do not auto-wire for Sergey/Pizduk.
   # Host networking: debian-server cupsd listens only on 127.0.0.1:631, so bridge
   # networks cannot reach CUPS. host mode lets lp/lpstat use localhost CUPS; MCP

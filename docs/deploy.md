@@ -10,6 +10,7 @@ Production runs as a Docker Compose stack. Images come from GitHub Container Reg
 | `ghcr.io/crearec/grok-mcp-print` | `print` |
 | `ghcr.io/crearec/grok-mcp-findvid` | `findvid` |
 | `ghcr.io/crearec/grok-mcp-telegram` | `telegram` |
+| `ghcr.io/crearec/grok-mcp-media` | `media` |
 | `pgvector/pgvector:0.8.6-pg16` (Docker Hub) | `synology-db` |
 
 Deploy directory: `/home/crearec/grok-mcp`
@@ -24,6 +25,7 @@ Deploy directory: `/home/crearec/grok-mcp`
    - `servers/print/**` → push `grok-mcp-print` (`:main` + `:sha-<short>`)
   - `servers/findvid/**` → push `grok-mcp-findvid` (`:main` + `:sha-<short>`)
   - `servers/telegram/**` → push `grok-mcp-telegram` (`:main` + `:sha-<short>`)
+  - `servers/media/**` → push `grok-mcp-media` (`:main` + `:sha-<short>`)
   - `servers/grafana-mcp/**` → push `grok-mcp-grafana` (`:main` + `:sha-<short>`)
   - `docker-compose.yml` alone → redeploy without rebuilding images
 4. Actions copies `docker-compose.yml` to the server, then runs `docker compose pull && docker compose up -d`. Compose pins every grok-mcp service to the floating `:main` tag (no `*_IMAGE_TAG` / SHA pins). Pull refreshes digests for all services; a utilities-only (or calendar-only) publish cannot roll another service back to a stale `sha-*` left in `.env`.
@@ -259,6 +261,9 @@ Add the MCP servers with URLs:
     },
     "telegram": {
       "url": "http://<DEPLOY_HOST>:8798/mcp"
+    },
+    "media": {
+      "url": "http://<DEPLOY_HOST>:8801/mcp"
     }
   }
 }
@@ -286,6 +291,9 @@ Or behind an nginx reverse proxy:
     },
     "telegram": {
       "url": "https://crearec.app/mcp/telegram"
+    },
+    "media": {
+      "url": "https://crearec.app/mcp/media"
     }
   }
 }
@@ -447,6 +455,32 @@ curl -sS http://127.0.0.1:8798/health
 ```
 
 **Tool:** `telegram_search` (query, optional `chat_ids`, `from`, `to`, `limit`).
+
+#### Media stack MCP
+
+The `media` service talks to Sonarr (:8989), Radarr (:7878), Prowlarr (:9696), qBittorrent (:8080), and optionally Seerr/Jellyseerr (:5055) on the Tailscale debian host (`100.118.169.52` by default).
+
+API keys and the qBittorrent password must not be committed. Preferred location on the server is `/home/grok/media-mcp/media.env` (readable by the `crearec` deploy user via ACL). Compose loads it as a second `env_file` with `required: false`, so deploy stays green before the file exists — the container starts and tools return config errors until secrets are present.
+
+Example `/home/grok/media-mcp/media.env`:
+
+```sh
+SONARR_API_KEY=...
+RADARR_API_KEY=...
+PROWLARR_API_KEY=...
+QBIT_USERNAME=...
+QBIT_PASSWORD=...
+# optional:
+# SEERR_API_KEY=...
+```
+
+Base URLs can live in `/home/crearec/grok-mcp/.env` (defaults match Tailscale). The container exposes port **8801**. Health check:
+
+```sh
+curl -sS http://127.0.0.1:8801/health
+```
+
+**Tools:** `media_lookup`, `media_library`, `release_search`, `arr_release_search`, `media_options`, `media_add`, `release_grab`, `queue_status`, `manual_import`, `media_delete` (destructive; requires `confirm: true`).
 
 #### Reverse proxy note (Telegram MCP)
 
