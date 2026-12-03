@@ -575,6 +575,16 @@ docker kill -s USR2 grok-mcp-synology-indexer
 
 If a run is already in flight, the signal is ignored (logged) so GPU work never overlaps. After the manual run finishes, the daemon resumes waiting for the next `INDEX_DAILY_AT`.
 
+### Synology indexer SMB 8.3 cleanup (CRE-16)
+
+Every index run (including `SIGUSR2` / `RUN_ONCE`) starts with an idempotent pass that backfills `content_hash` in directories containing Windows 8.3 short names and deletes 8.3 `files` rows that SHA-256-match a same-directory long-name twin. See [servers/synology-indexer/README.md](../servers/synology-indexer/README.md).
+
+One-off without a full index:
+
+```sh
+docker exec grok-mcp-synology-indexer node dist/index.js cleanup-83
+```
+
 ## GitHub Actions secrets
 
 | Secret | Purpose |
