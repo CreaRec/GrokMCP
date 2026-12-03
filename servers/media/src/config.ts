@@ -31,8 +31,11 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): MediaConfig {
     throw new Error("MEDIA_HTTP_TIMEOUT_MS must be a positive integer");
   }
 
-  const seerrUrlRaw = trimOrEmpty(env.SEERR_URL);
   const seerrApiKey = trimOrEmpty(env.SEERR_API_KEY);
+  // Same Tailscale default host as other upstreams; Seerr stays optional (gated on API key).
+  const seerrUrl = seerrApiKey
+    ? normalizeUrl(trimOrEmpty(env.SEERR_URL), `${DEFAULT_HOST}:5055`)
+    : null;
 
   return {
     sonarrUrl: normalizeUrl(trimOrEmpty(env.SONARR_URL), `${DEFAULT_HOST}:8989`),
@@ -44,11 +47,7 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): MediaConfig {
     qbitUrl: normalizeUrl(trimOrEmpty(env.QBIT_URL), `${DEFAULT_HOST}:8080`),
     qbitUsername: trimOrEmpty(env.QBIT_USERNAME),
     qbitPassword: trimOrEmpty(env.QBIT_PASSWORD),
-    seerrUrl: seerrUrlRaw
-      ? normalizeUrl(seerrUrlRaw, `${DEFAULT_HOST}:5055`)
-      : seerrApiKey
-        ? normalizeUrl("", `${DEFAULT_HOST}:5055`)
-        : null,
+    seerrUrl,
     seerrApiKey: seerrApiKey || null,
     timeoutMs,
   };

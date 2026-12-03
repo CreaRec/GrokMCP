@@ -43,6 +43,7 @@ describe("getConfig", () => {
     expect(cfg.timeoutMs).toBe(30_000);
     expect(cfg.sonarrApiKey).toBe("");
     expect(cfg.seerrUrl).toBeNull();
+    expect(hasSeerr(cfg)).toBe(false);
   });
 
   it("strips trailing slashes and validates timeout", () => {
@@ -64,5 +65,20 @@ describe("getConfig", () => {
     expect(cfg.seerrUrl).toBe("http://example:5055");
     expect(() => requireSonarr(cfg)).toThrow(/SONARR_API_KEY/);
     expect(() => requireQbit(cfg)).toThrow(/QBIT_USERNAME/);
+  });
+
+  it("defaults SEERR_URL when SEERR_API_KEY is set without SEERR_URL", () => {
+    isolate();
+    const cfg = getConfig({ SEERR_API_KEY: "s" });
+    expect(hasSeerr(cfg)).toBe(true);
+    expect(cfg.seerrUrl).toBe("http://100.118.169.52:5055");
+    expect(cfg.seerrApiKey).toBe("s");
+  });
+
+  it("ignores SEERR_URL alone without SEERR_API_KEY", () => {
+    isolate();
+    const cfg = getConfig({ SEERR_URL: "http://example:5055/" });
+    expect(cfg.seerrUrl).toBeNull();
+    expect(hasSeerr(cfg)).toBe(false);
   });
 });

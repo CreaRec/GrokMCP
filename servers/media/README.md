@@ -32,7 +32,7 @@ Default upstreams point at the debian host on Tailscale (`100.118.169.52`).
 | `QBIT_URL` | no | `http://100.118.169.52:8080` | qBittorrent WebUI |
 | `QBIT_USERNAME` | yes* | — | WebUI username |
 | `QBIT_PASSWORD` | yes* | — | WebUI password |
-| `SEERR_URL` | no | — | Optional Seerr/Jellyseerr base |
+| `SEERR_URL` | no | `http://100.118.169.52:5055` | Optional Seerr/Jellyseerr base (used only when `SEERR_API_KEY` is set) |
 | `SEERR_API_KEY` | no | — | Optional; status read only |
 | `MEDIA_HTTP_TIMEOUT_MS` | no | `30000` | Upstream HTTP timeout |
 | `PORT` | no | `8801` | HTTP listen port |

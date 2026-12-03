@@ -98,7 +98,7 @@ Search and queue downloads on the owner's home media stack (Sonarr / Radarr / Pr
 - `release_search` / `arr_release_search` / `release_grab`
 - `queue_status` / `manual_import` / `media_delete` (destructive; requires `confirm: true`)
 
-**Env:** `SONARR_*`, `RADARR_*`, `PROWLARR_*`, `QBIT_*` (secrets in `/home/grok/media-mcp/media.env`); port **8801**
+**Env:** `SONARR_*`, `RADARR_*`, `PROWLARR_*`, `QBIT_*`, optional `SEERR_*` (secrets in `/home/grok/media-mcp/media.env`; upstream URLs via env_file / code defaults, not compose `environment:`); port **8801**
 
 ## Adding a New Server
 
