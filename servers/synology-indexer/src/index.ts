@@ -58,6 +58,13 @@ import {
   withDoclingSidecar,
 } from "./docling-sidecar.js";
 import { convertHeicToJpeg, cleanupHeicTemp } from "./heic-convert.js";
+import { parentSynoDir } from "./dos83.js";
+import { runDos83Maintenance } from "./dos83-cleanup.js";
+import {
+  groupWalkFilesByParentDir,
+  resolveWalkedDos83File,
+} from "./dos83-resolve.js";
+import { createFileShare } from "./share.js";
 
 export interface IndexStats {
   seen: number;
@@ -66,6 +73,12 @@ export interface IndexStats {
   skipped: number;
   /** Files classified as always-skip and persisted as notSupported this run. */
   notSupported: number;
+  /** 8.3 short names skipped because a long-name twin matched (CRE-16). */
+  dos83Deduped: number;
+  /** content_hash rows backfilled during 8.3 maintenance. */
+  hashBackfilled: number;
+  /** Existing 8.3 duplicate rows removed during maintenance. */
+  dos83Removed: number;
   processed: number;
   foldersRebuilt: number;
   errors: number;
@@ -159,6 +172,9 @@ export async function runIndex(
     dirty: 0,
     skipped: 0,
     notSupported: 0,
+    dos83Deduped: 0,
+    hashBackfilled: 0,
+    dos83Removed: 0,
     processed: 0,
     foldersRebuilt: 0,
     errors: 0,
@@ -183,6 +199,20 @@ export async function runIndex(
 
   const db = getPrisma();
   const now = new Date();
+
+  // CRE-16: backfill content_hash in dirs with 8.3 names, then drop proven duplicates.
+  try {
+    const maintenance = await runDos83Maintenance(db, {
+      absolutePathForSyno: (synoPath) => absolutePathForFile(config, synoPath),
+      hashFile,
+    });
+    stats.hashBackfilled += maintenance.backfilled;
+    stats.dos83Removed += maintenance.removedDuplicates;
+    stats.errors += maintenance.errors;
+  } catch (err) {
+    logErrorWithCause("8.3 maintenance failed", err);
+    stats.errors++;
+  }
 
   const folderPathsToDirty = new Set<string>();
   const seenFilePaths = new Set<string>();
@@ -227,11 +257,51 @@ export async function runIndex(
   }
 
   let hashSkipped = 0;
+  const filesByParent = groupWalkFilesByParentDir(walkResult.files);
+
+  const maybeFillShareUrl = async (fileId: string, synoPath: string): Promise<void> => {
+    const shareUrl = await createFileShare({
+      synoPath,
+      dsmHost: config.dsmHost,
+      dsmShareUser: config.dsmShareUser,
+      dsmSharePassword: config.dsmSharePassword,
+    });
+    if (!shareUrl) return;
+    await db.file.update({
+      where: { id: fileId },
+      data: { shareUrl },
+    });
+  };
+
   for (const file of walkResult.files) {
     seenFilePaths.add(file.synoPath);
     try {
       const fileBasename = basename(file.synoPath);
       const alwaysSkip = isNotSupportedRoute(fileBasename);
+
+      // CRE-16: 8.3 short name with a size+hash long twin → no separate files row.
+      let precomputedHash: string | null = null;
+      if (isDos83ShortBasename(fileBasename)) {
+        const siblings = filesByParent.get(parentSynoDir(file.synoPath)) ?? [];
+        const resolved = await resolveWalkedDos83File({
+          file,
+          walkSiblings: siblings,
+          db,
+          now,
+          hashFile,
+          absolutePathForSyno: (synoPath) => absolutePathForFile(config, synoPath),
+        });
+        stats.hashed++;
+        precomputedHash = resolved.shortHash;
+        if (resolved.matched && resolved.longSynoPath) {
+          stats.dos83Deduped++;
+          seenFilePaths.add(resolved.longSynoPath);
+          // Soft-delete must not treat the long name as missing when only 8.3 was walked.
+          continue;
+        }
+        // Unmatched 8.3: index the row (skipped_83 / no vision / no Sharing.create) so we
+        // track the path; MCP search still skips null share_url. Documented in README.
+      }
 
       const existingRows = await db.$queryRaw<
         Array<{
@@ -243,10 +313,11 @@ export async function runIndex(
           description: string | null;
           deleted_at: Date | null;
           not_supported: boolean;
+          share_url: string | null;
         }>
       >`
         SELECT id, content_hash, bytes, mtime, (embedding IS NOT NULL) as has_embedding,
-               description, deleted_at, not_supported
+               description, deleted_at, not_supported, share_url
         FROM files
         WHERE syno_path = ${file.synoPath}
         LIMIT 1
@@ -317,7 +388,9 @@ export async function runIndex(
       // Skip SHA-256 when stored content_hash + bytes + mtime still match the walk.
       // shouldMarkDirty still runs so incomplete vision stays dirty / GPU-queued.
       let hash: string;
-      if (
+      if (precomputedHash) {
+        hash = precomputedHash;
+      } else if (
         canReuseContentHash(
           existingRow
             ? {
@@ -356,6 +429,10 @@ export async function runIndex(
           },
         });
 
+        if (!existingRow?.share_url) {
+          await maybeFillShareUrl(existing.id, file.synoPath);
+        }
+
         if (clearNotSupported) {
           logInfo("cleared notSupported; route now supported", {
             syno_path: file.synoPath,
@@ -384,7 +461,7 @@ export async function runIndex(
           : null;
 
         const decision = shouldMarkDirty(null, hash, fileBasename);
-        await db.file.create({
+        const created = await db.file.create({
           data: {
             synoPath: file.synoPath,
             kind: file.kind,
@@ -398,6 +475,8 @@ export async function runIndex(
             folderId: folder?.id,
           },
         });
+
+        await maybeFillShareUrl(created.id, file.synoPath);
 
         if (parentPath) {
           folderPathsToDirty.add(parentPath);
@@ -819,15 +898,33 @@ export async function runIndex(
 async function main(): Promise<void> {
   startTelemetry();
   const config = getConfig();
+  const command = process.argv[2];
 
   logInfo("synology indexer starting", {
     timezone: config.timezone,
     index_daily_at: config.indexDailyAt,
     run_once: config.runOnce,
+    command: command ?? "daemon",
     ollama_configured: Boolean(config.ollamaBaseUrl),
     runpod_configured: isRunPodGpuConfigured(config),
     docling_sidecar_configured: isDoclingSidecarConfigured(config),
   });
+
+  // Explicit one-off: backfill content_hash + remove hash-matched 8.3 duplicate rows (CRE-16).
+  // Also runs automatically at the start of every index run.
+  if (command === "cleanup-83") {
+    logInfo("cleanup-83 command; running 8.3 maintenance only");
+    const db = getPrisma();
+    const maintenance = await runDos83Maintenance(db, {
+      absolutePathForSyno: (synoPath) => absolutePathForFile(config, synoPath),
+      hashFile,
+      backfillAllMissingHashes: process.env.BACKFILL_ALL_CONTENT_HASHES === "1",
+    });
+    logInfo("cleanup-83 complete", { ...maintenance });
+    await disconnectPrisma();
+    await shutdownTelemetry();
+    return;
+  }
 
   if (config.runOnce) {
     logInfo("run_once mode; running immediately");

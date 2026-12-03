@@ -1,4 +1,7 @@
 import { classifyFileRoute } from "./file-route.js";
+import { isDos83ShortBasename } from "./dos83.js";
+
+export { isDos83ShortBasename } from "./dos83.js";
 
 export interface ExistingFileRow {
   id: string;
@@ -26,17 +29,6 @@ export function hasCompleteVisionResult(row: ExistingFileRow): boolean {
   return Boolean(row.hasEmbedding && row.description);
 }
 
-/**
- * Detect Windows 8.3 short basenames (CIFS duplicates of long names).
- * Examples: BKZZW3~2.PDF, BY3IVZ~I.PDF, GT50G8~Y.PDF.
- * Does not match normal long names like receipt.pdf (see #27).
- */
-export function isDos83ShortBasename(name: string): boolean {
-  const base = name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
-  // ≤8-char stem: up to 6 prefix chars + "~" + 1–2 generation chars; ≤3-char extension.
-  return /^[^./\\]{1,6}~[0-9A-Za-z]{1,2}\.[^./\\]{1,3}$/.test(base);
-}
-
 /** True when classifyFileRoute would always skip this basename (mp3/wav/unknown binary/…). */
 export function isNotSupportedRoute(fileBasename: string): boolean {
   return classifyFileRoute(fileBasename) === "skip";
@@ -47,7 +39,8 @@ export function shouldMarkDirty(
   newHash: string,
   fileBasename?: string,
 ): DirtyDecision {
-  // Temporary (#27): never queue 8.3 CIFS duplicates for vision/GPU.
+  // CRE-16 / #27: never re-dirty 8.3 names (matched twins are dropped; unmatched
+  // stay dirty=false so the missing-embedding rule cannot queue them for vision).
   if (fileBasename !== undefined && isDos83ShortBasename(fileBasename)) {
     return { dirty: false, reason: "skipped_83" };
   }
