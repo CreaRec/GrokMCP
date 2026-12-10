@@ -128,6 +128,17 @@ export function shouldAbortSoftDelete(
   return { shouldAbort: false, reason: "ok" };
 }
 
+/**
+ * True when a non-deleted row should be soft-deleted after a full successful scan.
+ * NULL last_seen_at is legacy (pre-column) and must count as stale — SQL `NULL < x` is not true.
+ */
+export function isStaleForSoftDelete(
+  lastSeenAt: Date | null,
+  runStart: Date,
+): boolean {
+  return lastSeenAt === null || lastSeenAt < runStart;
+}
+
 export function isEligibleForHardDelete(deletedAt: Date | null, now: Date): boolean {
   if (!deletedAt) return false;
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
