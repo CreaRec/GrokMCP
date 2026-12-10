@@ -517,8 +517,12 @@ export async function runIndex(
     return stats;
   }
 
+  // After mount-blip guard: treat NULL last_seen_at as stale (legacy rows).
   const filesToSoftDelete = await db.file.findMany({
-    where: { deletedAt: null, lastSeenAt: { lt: now } },
+    where: {
+      deletedAt: null,
+      OR: [{ lastSeenAt: null }, { lastSeenAt: { lt: now } }],
+    },
     select: { synoPath: true },
   });
 
@@ -533,7 +537,7 @@ export async function runIndex(
     UPDATE files
     SET deleted_at = ${now}
     WHERE deleted_at IS NULL
-      AND last_seen_at < ${now}
+      AND (last_seen_at IS NULL OR last_seen_at < ${now})
   `;
   stats.softDeleted += Number(softDeleteResult);
   if (softDeleteResult > 0) {

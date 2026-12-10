@@ -6,6 +6,7 @@ import {
   getDirectParentFolderPath,
   fileNeedsVision,
   shouldAbortSoftDelete,
+  isStaleForSoftDelete,
   isEligibleForHardDelete,
   shouldUndelete,
   isDos83ShortBasename,
@@ -525,5 +526,22 @@ describe("soft-delete behavior", () => {
     };
     const result = shouldMarkDirty(existing, "unchanged-hash");
     expect(result.dirty).toBe(false);
+  });
+});
+
+describe("isStaleForSoftDelete", () => {
+  const runStart = new Date("2026-03-10T12:00:00.000Z");
+
+  it("treats NULL last_seen_at as stale (legacy rows)", () => {
+    expect(isStaleForSoftDelete(null, runStart)).toBe(true);
+  });
+
+  it("treats last_seen_at before run start as stale", () => {
+    expect(isStaleForSoftDelete(new Date("2026-03-09T12:00:00.000Z"), runStart)).toBe(true);
+  });
+
+  it("keeps a recently seen row live", () => {
+    expect(isStaleForSoftDelete(runStart, runStart)).toBe(false);
+    expect(isStaleForSoftDelete(new Date("2026-03-10T12:00:01.000Z"), runStart)).toBe(false);
   });
 });
