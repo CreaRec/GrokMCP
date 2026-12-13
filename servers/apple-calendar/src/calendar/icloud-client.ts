@@ -161,6 +161,31 @@ function isAlarmsOnlyPatch(patch: CalendarEventPatch): boolean {
   );
 }
 
+/** Prefer an explicit patch UID; fall back to the existing CalDAV object's UID. */
+function resolveEventUid(
+  patchUid: string | undefined,
+  existingUid: string | undefined,
+): string | null {
+  const fromPatch = patchUid?.trim();
+  if (fromPatch) return fromPatch;
+  const fromExisting = existingUid?.trim();
+  if (fromExisting) return fromExisting;
+  return null;
+}
+
+function normalizeEtag(etag: unknown): string | undefined {
+  if (typeof etag !== "string") return undefined;
+  const trimmed = etag.trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null") {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function calDavUpdateError(status: number): string {
+  return `CalDAV update failed with HTTP ${status}`;
+}
+
 export class TsdavICloudCalendarClient implements ICloudCalendarClient {
   private client: DavSession | null = null;
 
@@ -191,18 +216,23 @@ export class TsdavICloudCalendarClient implements ICloudCalendarClient {
 
   private async fetchExistingObject(
     href: string,
-  ): Promise<{ raw: string; parsed: ParsedCalendarEvent } | null> {
+  ): Promise<{
+    raw: string;
+    parsed: ParsedCalendarEvent;
+    etag?: string;
+  } | null> {
     try {
       const client = await this.getClient();
       const objects = await client.fetchCalendarObjects({
         calendar: this.calendarRef(),
         objectUrls: [href],
       });
-      const raw = (objects as DAVObject[])[0]?.data;
+      const obj = (objects as DAVObject[])[0];
+      const raw = obj?.data;
       if (typeof raw !== "string" || !raw.trim()) return null;
       const parsed = parseFirstVEvent(raw);
       if (!parsed) return null;
-      return { raw, parsed };
+      return { raw, parsed, etag: normalizeEtag(obj?.etag) };
     } catch {
       return null;
     }
@@ -337,6 +367,14 @@ export class TsdavICloudCalendarClient implements ICloudCalendarClient {
   ): Promise<CalendarClientResult<{ uid: string; href: string; end: Date }>> {
     try {
       const existing = await this.fetchExistingObject(href);
+      const uid = resolveEventUid(patch.uid, existing?.parsed.uid);
+      if (!uid) {
+        return {
+          ok: false,
+          error:
+            "Calendar update requires a UID (provide uid, or update an existing event that has one)",
+        };
+      }
 
       if (isAlarmsOnlyPatch(patch)) {
         if (!existing) {
@@ -350,15 +388,22 @@ export class TsdavICloudCalendarClient implements ICloudCalendarClient {
           patch.alarmMinutesBefore!,
         );
         const client = await this.getClient();
-        await client.updateCalendarObject({
-          calendarObject: { url: href, data: iCalString },
+        const response = await client.updateCalendarObject({
+          calendarObject: {
+            url: href,
+            data: iCalString,
+            ...(existing.etag ? { etag: existing.etag } : {}),
+          },
         });
+        if (!response.ok) {
+          return { ok: false, error: calDavUpdateError(response.status) };
+        }
         const end =
           existing.parsed.end ??
           (existing.parsed.start
             ? defaultEventEnd(existing.parsed.start)
             : new Date());
-        return { ok: true, data: { uid: patch.uid, href, end } };
+        return { ok: true, data: { uid, href, end } };
       }
 
       const title = patch.title ?? existing?.parsed.title;
@@ -420,7 +465,7 @@ export class TsdavICloudCalendarClient implements ICloudCalendarClient {
       const iCalString = buildVEventIcs(
         toIcsInput(
           {
-            uid: patch.uid,
+            uid,
             title,
             start,
             description: description || undefined,
@@ -434,13 +479,17 @@ export class TsdavICloudCalendarClient implements ICloudCalendarClient {
         ),
       );
       const client = await this.getClient();
-      await client.updateCalendarObject({
+      const response = await client.updateCalendarObject({
         calendarObject: {
           url: href,
           data: iCalString,
+          ...(existing?.etag ? { etag: existing.etag } : {}),
         },
       });
-      return { ok: true, data: { uid: patch.uid, href, end } };
+      if (!response.ok) {
+        return { ok: false, error: calDavUpdateError(response.status) };
+      }
+      return { ok: true, data: { uid, href, end } };
     } catch (err) {
       return {
         ok: false,
