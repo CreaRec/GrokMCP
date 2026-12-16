@@ -27,7 +27,7 @@ export function classifyError(err: unknown): McpErrorType {
   const message = errorMessage(err);
   if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(message)) return "timeout";
   if (
-    /tg-search|non-json|unexpected payload|invalid json|bad date|query is required|not a photo|not_photo|photo not found|flood wait|session unavailable|too_large|telegram_error|bad_request/i.test(
+    /tg-search|non-json|unexpected payload|invalid json|bad date|query is required|not a photo|not_photo|photo not found|flood wait|session unavailable|sync_in_progress|sync is running|too_large|telegram_error|bad_request/i.test(
       message,
     )
   ) {

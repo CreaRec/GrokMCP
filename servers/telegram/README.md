@@ -26,9 +26,9 @@ Search stays text-only (snippets may still show `[фото]` markers from the in
 
 ### `telegram_get_photo`
 
-Calls `GET {TG_SEARCH_API_URL}/photo?chat_id=&message_id=` with the same bearer credentials. tg-search returns JSON `{ chat_id, message_id, mime_type, size, data_base64 }`; this tool decodes `data_base64` and returns:
+Calls `GET {TG_SEARCH_API_URL}/photo?chat_id=&message_id=` with the same bearer credentials. tg-search returns JSON `{ chat_id, message_id, mime_type, size, data_base64, cached }`; this tool decodes `data_base64` and returns:
 
-- a short JSON text block (`ok`, `chat_id`, `message_id`, `mime_type`, `bytes`)
+- a short JSON text block (`ok`, `chat_id`, `message_id`, `mime_type`, `bytes`, `cached` when present)
 - an MCP `image` content block (base64 + mime type) so the assistant can view the photo
 
 Images are kept in memory only (never written to disk). Logs never include image bytes or message text.
@@ -38,9 +38,9 @@ Images are kept in memory only (never written to disk). Logs never include image
 | `chat_id` | string or number | required | Chat id from a search hit |
 | `message_id` | integer or string | required | Message id that has a photo |
 
-Mapped API errors (`{ error, message, retry_after? }`): `bad_request`, `not_photo`, `forbidden`, `not_found`, `too_large`, `flood_wait` (with `retry_after` when present), `telegram_error`, `session_unavailable`, `unauthorized`.
+Mapped API errors (`{ error, message, retry_after? }`): `bad_request`, `not_photo`, `forbidden`, `not_found`, `too_large`, `flood_wait` (with `retry_after` when present), `telegram_error`, `session_unavailable`, `sync_in_progress` (HTTP 503 while nightly sync runs; structured tool error with `retry_after` from body or `Retry-After` header — distinct from `session_unavailable`), `unauthorized`.
 
-Contract matches [CreaRec/tg-search#10](https://github.com/CreaRec/tg-search/pull/10).
+Contract matches [CreaRec/tg-search#10](https://github.com/CreaRec/tg-search/pull/10) and [CreaRec/tg-search#11](https://github.com/CreaRec/tg-search/pull/11) (`cached`, `sync_in_progress`).
 
 ## Environment
 

@@ -6,6 +6,9 @@ import {
   mapErrorCode,
   normalizeChatId,
   normalizeMessageId,
+  photoSuccessMetadata,
+  photoToolErrorPayload,
+  resolveRetryAfter,
   telegramGetPhoto,
 } from "./photo.js";
 
@@ -39,9 +42,25 @@ describe("mapErrorCode", () => {
     expect(mapErrorCode("too_large", 413)).toBe("too_large");
     expect(mapErrorCode("telegram_error", 502)).toBe("telegram_error");
     expect(mapErrorCode("flood_wait", 429)).toBe("flood_wait");
+    expect(mapErrorCode("sync_in_progress", 503)).toBe("sync_in_progress");
     expect(mapErrorCode(undefined, 413)).toBe("too_large");
     expect(mapErrorCode(undefined, 502)).toBe("telegram_error");
+    // Plain 503 without body code must stay session_unavailable (not sync).
+    expect(mapErrorCode(undefined, 503)).toBe("session_unavailable");
+    expect(mapErrorCode("session_unavailable", 503)).toBe("session_unavailable");
     expect(mapErrorCode("not_a_photo", 400)).toBe("not_photo");
+  });
+});
+
+describe("resolveRetryAfter", () => {
+  it("prefers body retry_after over Retry-After header", () => {
+    const response = new Response(null, { headers: { "Retry-After": "99" } });
+    expect(resolveRetryAfter(12, response)).toBe(12);
+  });
+
+  it("falls back to Retry-After header when body has no retry_after", () => {
+    const response = new Response(null, { headers: { "Retry-After": "45" } });
+    expect(resolveRetryAfter(undefined, response)).toBe(45);
   });
 });
 
@@ -56,6 +75,68 @@ describe("errorMessageFor", () => {
     expect(errorMessageFor("forbidden")).toMatch(/not allowed/i);
     expect(errorMessageFor("too_large")).toMatch(/size limit/i);
     expect(errorMessageFor("telegram_error")).toMatch(/Telegram failed/i);
+  });
+
+  it("uses distinct sync_in_progress copy (not session/Telegram wording)", () => {
+    const msg = errorMessageFor("sync_in_progress", 30, "tg-sync is using the Telegram session");
+    expect(msg).toBe(
+      "Telegram sync is running right now; retry this photo in about 30 seconds (photos already in cache are still available).",
+    );
+    expect(msg).not.toMatch(/session unavailable|telegram_error|Telegram failed/i);
+  });
+});
+
+describe("photoToolErrorPayload / photoSuccessMetadata", () => {
+  it("shapes sync_in_progress as a structured tool error", () => {
+    const err = new PhotoApiError(
+      "sync_in_progress",
+      errorMessageFor("sync_in_progress", 20),
+      20,
+    );
+    expect(photoToolErrorPayload(err)).toEqual({
+      ok: false,
+      error: "sync_in_progress",
+      retry_after: 20,
+      message:
+        "Telegram sync is running right now; retry this photo in about 20 seconds (photos already in cache are still available).",
+    });
+  });
+
+  it("keeps other PhotoApiError codes as message-only tool errors", () => {
+    const err = new PhotoApiError("not_found", "Photo not found for this chat_id/message_id");
+    expect(photoToolErrorPayload(err)).toEqual({
+      ok: false,
+      error: "Photo not found for this chat_id/message_id",
+    });
+  });
+
+  it("passes cached through success metadata when present", () => {
+    expect(
+      photoSuccessMetadata({
+        chat_id: "1",
+        message_id: 2,
+        mimeType: "image/png",
+        data: PNG_B64,
+        byteLength: PNG_BYTES.byteLength,
+        cached: true,
+      }),
+    ).toEqual({
+      ok: true,
+      chat_id: "1",
+      message_id: 2,
+      mime_type: "image/png",
+      bytes: PNG_BYTES.byteLength,
+      cached: true,
+    });
+    expect(
+      photoSuccessMetadata({
+        chat_id: "1",
+        message_id: 2,
+        mimeType: "image/png",
+        data: PNG_B64,
+        byteLength: PNG_BYTES.byteLength,
+      }),
+    ).not.toHaveProperty("cached");
   });
 });
 
@@ -86,8 +167,32 @@ describe("telegramGetPhoto", () => {
     expect(result.message_id).toBe(9);
     expect(result.mimeType).toBe("image/png");
     expect(result.byteLength).toBe(PNG_BYTES.byteLength);
+    expect(result.cached).toBeUndefined();
     expect(Buffer.from(result.data, "base64").equals(PNG_BYTES)).toBe(true);
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("passes cached true|false through from success JSON", async () => {
+    for (const cached of [true, false]) {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              chat_id: "1",
+              message_id: 2,
+              mime_type: "image/png",
+              size: PNG_BYTES.byteLength,
+              data_base64: PNG_B64,
+              cached,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ) as unknown as typeof fetch;
+
+      const result = await telegramGetPhoto({ chat_id: "1", message_id: 2 }, { config, fetchImpl });
+      expect(result.cached).toBe(cached);
+      expect(photoSuccessMetadata(result).cached).toBe(cached);
+    }
   });
 
   it("maps JSON error codes to PhotoApiError", async () => {
@@ -163,6 +268,70 @@ describe("telegramGetPhoto", () => {
         message: expect.stringMatching(c.match),
       });
     }
+  });
+
+  it("maps sync_in_progress from body retry_after (not session_unavailable)", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: "sync_in_progress",
+            message: "tg-sync is using the Telegram session; retry after sync finishes",
+            retry_after: 60,
+          }),
+          {
+            status: 503,
+            headers: { "content-type": "application/json", "Retry-After": "60" },
+          },
+        ),
+    ) as unknown as typeof fetch;
+
+    await expect(telegramGetPhoto({ chat_id: "1", message_id: 2 }, { config, fetchImpl })).rejects.toMatchObject({
+      name: "PhotoApiError",
+      code: "sync_in_progress",
+      retryAfter: 60,
+      message: expect.stringMatching(/sync is running right now.*60 seconds/i),
+    });
+
+    try {
+      await telegramGetPhoto({ chat_id: "1", message_id: 2 }, { config, fetchImpl });
+    } catch (err) {
+      expect(err).toBeInstanceOf(PhotoApiError);
+      const payload = photoToolErrorPayload(err as PhotoApiError);
+      expect(payload).toEqual({
+        ok: false,
+        error: "sync_in_progress",
+        retry_after: 60,
+        message:
+          "Telegram sync is running right now; retry this photo in about 60 seconds (photos already in cache are still available).",
+      });
+      expect(payload.error).not.toBe("session_unavailable");
+      expect(payload.error).not.toBe("telegram_error");
+      expect(String(payload.error)).not.toMatch(/session unavailable|Telegram failed/i);
+    }
+  });
+
+  it("maps sync_in_progress with Retry-After header only (no body retry_after)", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: "sync_in_progress",
+            message: "tg-sync is using the Telegram session; retry after sync finishes",
+          }),
+          {
+            status: 503,
+            headers: { "content-type": "application/json", "Retry-After": "25" },
+          },
+        ),
+    ) as unknown as typeof fetch;
+
+    await expect(telegramGetPhoto({ chat_id: "1", message_id: 2 }, { config, fetchImpl })).rejects.toMatchObject({
+      name: "PhotoApiError",
+      code: "sync_in_progress",
+      retryAfter: 25,
+      message: expect.stringMatching(/about 25 seconds/),
+    });
   });
 
   it("rejects success JSON without data_base64", async () => {
