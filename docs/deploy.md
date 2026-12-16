@@ -454,7 +454,7 @@ The container exposes port **8798**. Health check:
 curl -sS http://127.0.0.1:8798/health
 ```
 
-**Tools:** `telegram_search` (query, optional `chat_ids`, `from`, `to`, `limit`; returns `has_photo` / `nearby[]`); `telegram_get_photo` (`chat_id`, `message_id` → MCP image content from tg-search JSON `data_base64`). Deploy after tg-search `/photo` (see CreaRec/tg-search#10) is live on the API container.
+**Tools:** `telegram_search` (query, optional `chat_ids`, `from`, `to`, `limit`; returns `has_photo` / `nearby[]`); `telegram_get_photo` (`chat_id`, `message_id` → MCP image content from tg-search JSON `data_base64`, with `cached` and structured `sync_in_progress` when nightly sync holds the session — see CreaRec/tg-search#10/#11). Deploy after tg-search `/photo` is live on the API container.
 
 #### Media stack MCP
 

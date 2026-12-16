@@ -6,7 +6,12 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { PhotoApiError, telegramGetPhoto } from "./photo.js";
+import {
+  PhotoApiError,
+  photoSuccessMetadata,
+  photoToolErrorPayload,
+  telegramGetPhoto,
+} from "./photo.js";
 import { telegramSearch } from "./search.js";
 import {
   startTelemetry,
@@ -46,7 +51,10 @@ const toolDefinitions = [
     description:
         "Download one Telegram photo from the owner's archive by chat_id and message_id " +
         "(from telegram_search messages[].has_photo or nearby[] entries with has_photo). " +
-        "Returns the image as MCP image content so the assistant can see it. " +
+        "Returns the image as MCP image content plus metadata including cached true|false " +
+        "(whether tg-search served it from disk cache). " +
+        "If nightly Telegram sync is running and the photo is not cached, returns " +
+        "error sync_in_progress with retry_after (seconds) — retry later; cache hits still work. " +
         "Does not write the image to disk.",
     inputSchema: {
       type: "object" as const,
@@ -135,19 +143,17 @@ async function main() {
           }
           try {
             const photo = await telegramGetPhoto(parsed.data);
-            return jsonResult(
-              {
-                ok: true,
-                chat_id: photo.chat_id,
-                message_id: photo.message_id,
-                mime_type: photo.mimeType,
-                bytes: photo.byteLength,
-              },
-              [{ type: "image", data: photo.data, mimeType: photo.mimeType }],
-            );
+            return jsonResult(photoSuccessMetadata(photo), [
+              { type: "image", data: photo.data, mimeType: photo.mimeType },
+            ]);
           } catch (err) {
             if (err instanceof PhotoApiError) {
-              return toolError(err.message);
+              return {
+                content: [
+                  { type: "text" as const, text: JSON.stringify(photoToolErrorPayload(err)) },
+                ],
+                isError: true as const,
+              };
             }
             const message = err instanceof Error ? err.message : String(err);
             return toolError(message);

@@ -1,17 +1,18 @@
 import { getConfig, type TelegramSearchConfig } from "./config.js";
 
 /**
- * tg-search photo contract (CreaRec/tg-search#10):
+ * tg-search photo contract (CreaRec/tg-search#10 + #11):
  *
  *   GET|POST {TG_SEARCH_API_URL}/photo?chat_id=<id>&message_id=<id>
  *   Authorization: Bearer <token>
  *
  * Success 200 JSON:
- *   { chat_id, message_id, mime_type, size, data_base64 }
+ *   { chat_id, message_id, mime_type, size, data_base64, cached? }
  *
- * Errors JSON `{ error, message, retry_after? }`:
+ * Errors JSON `{ error, message, retry_after? }` (+ Retry-After header for waits):
  *   bad_request | not_photo | unauthorized | forbidden | not_found |
- *   too_large | flood_wait | telegram_error | session_unavailable
+ *   too_large | flood_wait | telegram_error | session_unavailable |
+ *   sync_in_progress (HTTP 503 while nightly tg-sync holds the session)
  */
 
 export const PHOTO_PATH = "/photo";
@@ -27,6 +28,7 @@ export type PhotoErrorCode =
   | "flood_wait"
   | "telegram_error"
   | "session_unavailable"
+  | "sync_in_progress"
   | "unauthorized"
   | "invalid_response"
   | "timeout"
@@ -44,6 +46,8 @@ export interface PhotoResult {
   /** Base64-encoded image bytes (no data: URL prefix). */
   data: string;
   byteLength: number;
+  /** True when tg-search served the photo from disk cache (CRE-42). */
+  cached?: boolean;
 }
 
 export class PhotoApiError extends Error {
@@ -64,6 +68,7 @@ interface UpstreamPhotoSuccess {
   mime_type?: string;
   size?: number;
   data_base64?: string;
+  cached?: boolean;
 }
 
 interface UpstreamPhotoError {
@@ -104,6 +109,7 @@ const KNOWN_CODES = new Set<PhotoErrorCode>([
   "flood_wait",
   "telegram_error",
   "session_unavailable",
+  "sync_in_progress",
   "unauthorized",
 ]);
 
@@ -122,8 +128,26 @@ export function mapErrorCode(raw: string | undefined, status: number): PhotoErro
   if (status === 413) return "too_large";
   if (status === 429) return "flood_wait";
   if (status === 502) return "telegram_error";
+  // Plain 503 without a known body code stays session_unavailable — never
+  // invent sync_in_progress from status alone (that requires the explicit code).
   if (status === 503) return "session_unavailable";
   return "unknown";
+}
+
+/** Prefer JSON retry_after; fall back to the Retry-After response header (seconds). */
+export function resolveRetryAfter(
+  bodyRetryAfter: unknown,
+  response: { headers: { get(name: string): string | null } },
+): number | undefined {
+  if (typeof bodyRetryAfter === "number" && Number.isFinite(bodyRetryAfter)) {
+    return Math.max(0, Math.trunc(bodyRetryAfter));
+  }
+  const header = response.headers.get("retry-after") ?? response.headers.get("Retry-After");
+  if (header) {
+    const n = Number.parseInt(header.trim(), 10);
+    if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+  }
+  return undefined;
 }
 
 export function errorMessageFor(
@@ -131,6 +155,13 @@ export function errorMessageFor(
   retryAfter?: number,
   apiMessage?: string,
 ): string {
+  // Distinct assistant-facing copy for sync lock (do not reuse session/Telegram wording).
+  if (code === "sync_in_progress") {
+    return typeof retryAfter === "number"
+      ? `Telegram sync is running right now; retry this photo in about ${retryAfter} seconds (photos already in cache are still available).`
+      : "Telegram sync is running right now; retry this photo after sync finishes (photos already in cache are still available).";
+  }
+
   if (apiMessage && apiMessage.trim() && code !== "unknown") {
     // Prefer tg-search's human message when present; still specialize flood_wait.
     if (code === "flood_wait" && typeof retryAfter === "number" && retryAfter > 0) {
@@ -167,6 +198,40 @@ export function errorMessageFor(
     default:
       return apiMessage?.trim() || "tg-search photo API error";
   }
+}
+
+/**
+ * MCP tool error payload for PhotoApiError.
+ * sync_in_progress uses a structured shape so the assistant can retry distinctly.
+ */
+export function photoToolErrorPayload(err: PhotoApiError): Record<string, unknown> {
+  if (err.code === "sync_in_progress") {
+    const payload: Record<string, unknown> = {
+      ok: false,
+      error: "sync_in_progress",
+      message: err.message,
+    };
+    if (typeof err.retryAfter === "number") {
+      payload.retry_after = err.retryAfter;
+    }
+    return payload;
+  }
+  return { ok: false, error: err.message };
+}
+
+/** Success metadata text block for telegram_get_photo (no image bytes). */
+export function photoSuccessMetadata(photo: PhotoResult): Record<string, unknown> {
+  const meta: Record<string, unknown> = {
+    ok: true,
+    chat_id: photo.chat_id,
+    message_id: photo.message_id,
+    mime_type: photo.mimeType,
+    bytes: photo.byteLength,
+  };
+  if (typeof photo.cached === "boolean") {
+    meta.cached = photo.cached;
+  }
+  return meta;
 }
 
 function isImageMime(mime: string): boolean {
@@ -218,10 +283,7 @@ export async function telegramGetPhoto(
       typeof parsed.error === "string" ? parsed.error : undefined,
       response.status,
     );
-    const retryAfter =
-      typeof parsed.retry_after === "number" && Number.isFinite(parsed.retry_after)
-        ? Math.max(0, Math.trunc(parsed.retry_after))
-        : undefined;
+    const retryAfter = resolveRetryAfter(parsed.retry_after, response);
     const apiMessage =
       typeof parsed.message === "string" && parsed.message
         ? parsed.message
@@ -271,5 +333,6 @@ export async function telegramGetPhoto(
     mimeType: mimeType.split(";")[0].trim(),
     data: dataBase64,
     byteLength,
+    ...(typeof parsed.cached === "boolean" ? { cached: parsed.cached } : {}),
   };
 }
