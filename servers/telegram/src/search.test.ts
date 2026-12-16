@@ -38,7 +38,53 @@ describe("presentHit", () => {
     });
     expect(hit.chat_id).toBe("-100123");
     expect(hit.messages[0].link_kind).toBe("message");
+    expect(hit.messages[0].has_photo).toBe(false);
+    expect(hit.messages[0].media_type).toBeNull();
+    expect(hit.nearby).toEqual([]);
     expect(hit.snippet).toBe("hello");
+  });
+
+  it("passes through photo markers and nearby neighbors", () => {
+    const hit = presentHit({
+      chat_id: "555",
+      chat_title: "Alice",
+      chat_type: "private",
+      messages: [
+        {
+          id: 9,
+          has_photo: true,
+          media_type: "photo",
+          message_link: null,
+          chat_link: "https://t.me/alice",
+        },
+        {
+          id: 10,
+          media_type: "video",
+          has_photo: false,
+          message_link: null,
+          chat_link: null,
+        },
+        {
+          id: 11,
+          media_type: "image",
+          message_link: null,
+          chat_link: null,
+        },
+      ],
+      nearby: [
+        { id: 8, media_type: "photo", has_photo: true, relation: "before" },
+        { id: 12, media_type: null, has_photo: false, relation: "after" },
+        { id: 13, media_type: "photo", has_photo: true, relation: "sideways" },
+      ],
+    });
+    expect(hit.messages[0]).toMatchObject({ has_photo: true, media_type: "photo" });
+    expect(hit.messages[1].has_photo).toBe(false);
+    // media_type "image" is not a Telegram photo in tg-search
+    expect(hit.messages[2].has_photo).toBe(false);
+    expect(hit.nearby).toEqual([
+      { id: 8, media_type: "photo", has_photo: true, relation: "before" },
+      { id: 12, media_type: null, has_photo: false, relation: "after" },
+    ]);
   });
 });
 
@@ -91,6 +137,8 @@ describe("telegramSearch", () => {
     expect(result.took_ms).toBe(120);
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0].messages[0].link_kind).toBe("chat");
+    expect(result.hits[0].messages[0].has_photo).toBe(false);
+    expect(result.hits[0].nearby).toEqual([]);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 

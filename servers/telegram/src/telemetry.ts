@@ -26,10 +26,14 @@ export function classifyError(err: unknown): McpErrorType {
   }
   const message = errorMessage(err);
   if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(message)) return "timeout";
-  if (/tg-search|non-json|unexpected payload|invalid json|bad date|query is required/i.test(message)) {
+  if (
+    /tg-search|non-json|unexpected payload|invalid json|bad date|query is required|not a photo|not_photo|photo not found|flood wait|session unavailable|too_large|telegram_error|bad_request/i.test(
+      message,
+    )
+  ) {
     return "dashboard";
   }
-  if (/unauthorized|auth|401|403|forbidden/i.test(message)) return "auth";
+  if (/unauthorized|auth|401|403|forbidden|not allowed/i.test(message)) return "auth";
   if (/ECONNREFUSED|ENOTFOUND|network|fetch failed|unreachable/i.test(message)) {
     return "network";
   }
@@ -163,14 +167,23 @@ export function wrapToolHandler<TArgs, TResult>(
   };
 }
 
+export type McpContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
 export interface McpToolResponse {
-  content: Array<{ type: "text"; text: string }>;
+  content: McpContentBlock[];
+  isError?: boolean;
+}
+
+function firstTextBlock(response: McpToolResponse): { type: "text"; text: string } | undefined {
+  return response.content.find((c): c is { type: "text"; text: string } => c.type === "text");
 }
 
 export function isErrorResponse(response: McpToolResponse): boolean {
-  if (response.content.length === 0) return false;
-  const first = response.content[0];
-  if (first.type !== "text") return false;
+  if (response.isError === true) return true;
+  const first = firstTextBlock(response);
+  if (!first) return false;
   try {
     const parsed = JSON.parse(first.text);
     return parsed.ok === false;
@@ -183,9 +196,8 @@ export function extractErrorType(response: McpToolResponse, caughtError?: unknow
   if (caughtError) {
     return classifyError(caughtError);
   }
-  if (response.content.length === 0) return "unknown";
-  const first = response.content[0];
-  if (first.type !== "text") return "unknown";
+  const first = firstTextBlock(response);
+  if (!first) return "unknown";
   try {
     const parsed = JSON.parse(first.text);
     if (typeof parsed.error === "string") {

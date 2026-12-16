@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Search-only MCP server for the owner's Telegram archive (tg-search API)",
+  "description": "MCP server for the owner's Telegram archive: text search plus on-demand photo fetch (tg-search API)",
   "engines": {
     "node": ">=20"
   },

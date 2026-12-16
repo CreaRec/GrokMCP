@@ -17,6 +17,18 @@ export interface PresentedMessage {
   message_link: string | null;
   chat_link: string | null;
   link_kind: LinkKind;
+  /** True when media_type === "photo" (from tg-search). */
+  has_photo: boolean;
+  /** Upstream media type when provided (e.g. "photo"); null if absent. */
+  media_type: string | null;
+}
+
+/** Neighbor outside the hit's message-id range (tg-search `nearby[]`). */
+export interface PresentedNearby {
+  id: number;
+  media_type: string | null;
+  has_photo: boolean;
+  relation: "before" | "after";
 }
 
 export interface PresentedHit {
@@ -28,6 +40,11 @@ export interface PresentedHit {
   senders: string[];
   snippet: string | null;
   messages: PresentedMessage[];
+  /**
+   * Nearby messages (before/after the chunk). Prefer entries with has_photo
+   * when calling telegram_get_photo with this hit's chat_id.
+   */
+  nearby: PresentedNearby[];
 }
 
 export interface SearchResult {
@@ -53,6 +70,15 @@ interface UpstreamMessage {
   sender?: string | null;
   message_link?: string | null;
   chat_link?: string | null;
+  has_photo?: boolean;
+  media_type?: string | null;
+}
+
+interface UpstreamNearby {
+  id?: number | string;
+  media_type?: string | null;
+  has_photo?: boolean;
+  relation?: string;
 }
 
 interface UpstreamHit {
@@ -64,6 +90,7 @@ interface UpstreamHit {
   senders?: string[];
   snippet?: string;
   messages?: UpstreamMessage[];
+  nearby?: UpstreamNearby[];
 }
 
 interface UpstreamResponse {
@@ -73,10 +100,39 @@ interface UpstreamResponse {
   error?: string;
 }
 
+/** Match tg-search: has_photo is true only for media_type === "photo". */
+export function hasPhotoMedia(mediaType: string | null | undefined, hasPhoto?: boolean): boolean {
+  if (typeof hasPhoto === "boolean") return hasPhoto;
+  return mediaType === "photo";
+}
+
+function normalizeNearby(raw: UpstreamNearby[] | undefined): PresentedNearby[] {
+  if (!raw?.length) return [];
+  const out: PresentedNearby[] = [];
+  for (const item of raw) {
+    const id =
+      typeof item.id === "number" ? item.id : Number.parseInt(String(item.id ?? "").trim(), 10);
+    if (!Number.isFinite(id) || !Number.isInteger(id) || id <= 0) continue;
+    const relation = item.relation === "before" || item.relation === "after" ? item.relation : null;
+    if (!relation) continue;
+    const media_type =
+      typeof item.media_type === "string" && item.media_type.trim() ? item.media_type.trim() : null;
+    out.push({
+      id,
+      media_type,
+      has_photo: hasPhotoMedia(media_type, item.has_photo),
+      relation,
+    });
+  }
+  return out;
+}
+
 export function presentHit(hit: UpstreamHit): PresentedHit {
   const messages: PresentedMessage[] = (hit.messages ?? []).map((m) => {
     const message_link = m.message_link ?? null;
     const chat_link = m.chat_link ?? null;
+    const media_type =
+      typeof m.media_type === "string" && m.media_type.trim() ? m.media_type.trim() : null;
     return {
       id: Number(m.id),
       date: m.date ?? null,
@@ -84,6 +140,8 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
       message_link,
       chat_link,
       link_kind: linkKind(message_link, chat_link),
+      has_photo: hasPhotoMedia(media_type, m.has_photo),
+      media_type,
     };
   });
   return {
@@ -95,6 +153,7 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
     senders: hit.senders ?? [],
     snippet: hit.snippet ?? null,
     messages,
+    nearby: normalizeNearby(hit.nearby),
   };
 }
 
