@@ -444,7 +444,7 @@ After merge, on the Debian host:
 
 #### Telegram search MCP (CRE-32)
 
-The `telegram` service exposes `telegram_search` over the local tg-search API (`http://100.118.169.52:8787`, bearer token). Search-only: no `ask` / LLM. GrokMCP containers on this host can already reach that Tailscale bind.
+The `telegram` service exposes `telegram_search` and `telegram_get_photo` over the local tg-search API (`http://100.118.169.52:8787`, bearer token). Search stays text-only (no `ask` / LLM); photos are fetched on demand. GrokMCP containers on this host can already reach that Tailscale bind.
 
 The bearer token must not be committed. Preferred location on the server is `/home/grok/tg-search/mcp-telegram.env` (readable by the `crearec` deploy user via ACL). Compose loads it as a second `env_file`. You may also set `TG_SEARCH_API_TOKEN` in `/home/crearec/grok-mcp/.env`.
 
@@ -454,7 +454,7 @@ The container exposes port **8798**. Health check:
 curl -sS http://127.0.0.1:8798/health
 ```
 
-**Tool:** `telegram_search` (query, optional `chat_ids`, `from`, `to`, `limit`).
+**Tools:** `telegram_search` (query, optional `chat_ids`, `from`, `to`, `limit`); `telegram_get_photo` (`chat_id`, `message_id` → MCP image content). Requires the tg-search `/photo` endpoint and search photo markers before deploy.
 
 #### Media stack MCP
 

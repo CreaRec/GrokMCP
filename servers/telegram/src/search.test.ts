@@ -38,7 +38,44 @@ describe("presentHit", () => {
     });
     expect(hit.chat_id).toBe("-100123");
     expect(hit.messages[0].link_kind).toBe("message");
+    expect(hit.messages[0].has_photo).toBe(false);
+    expect(hit.messages[0].media_type).toBeNull();
+    expect(hit.nearby_photo_message_ids).toEqual([]);
     expect(hit.snippet).toBe("hello");
+  });
+
+  it("passes through photo markers and nearby photo ids", () => {
+    const hit = presentHit({
+      chat_id: "555",
+      chat_title: "Alice",
+      chat_type: "private",
+      messages: [
+        {
+          id: 9,
+          has_photo: true,
+          media_type: "photo",
+          message_link: null,
+          chat_link: "https://t.me/alice",
+        },
+        {
+          id: 10,
+          photo: true,
+          message_link: null,
+          chat_link: null,
+        },
+        {
+          id: 11,
+          media_type: "image",
+          message_link: null,
+          chat_link: null,
+        },
+      ],
+      nearby_photo_message_ids: [8, "12", 0, "x"],
+    });
+    expect(hit.messages[0]).toMatchObject({ has_photo: true, media_type: "photo" });
+    expect(hit.messages[1].has_photo).toBe(true);
+    expect(hit.messages[2].has_photo).toBe(true);
+    expect(hit.nearby_photo_message_ids).toEqual([8, 12]);
   });
 });
 
@@ -91,6 +128,8 @@ describe("telegramSearch", () => {
     expect(result.took_ms).toBe(120);
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0].messages[0].link_kind).toBe("chat");
+    expect(result.hits[0].messages[0].has_photo).toBe(false);
+    expect(result.hits[0].nearby_photo_message_ids).toEqual([]);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 

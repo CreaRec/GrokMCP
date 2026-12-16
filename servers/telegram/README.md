@@ -1,6 +1,6 @@
 # Telegram search MCP
 
-Search-only Model Context Protocol server over the owner's local tg-search API (CRE-31). There is no `ask` / LLM: the tool returns matching chat fragments with Telegram links. The archive never leaves the home server; this service only calls `http://100.118.169.52:8787` on the Tailscale IP.
+Search-only Model Context Protocol server over the owner's local tg-search API (CRE-31). There is no `ask` / LLM: the tools return matching chat fragments with Telegram links, and can fetch one photo on demand so the assistant can see image content that is not in the text index. The archive never leaves the home server; this service only calls `http://100.118.169.52:8787` on the Tailscale IP.
 
 ## Tools
 
@@ -11,6 +11,10 @@ Calls `POST {TG_SEARCH_API_URL}/search` with bearer auth and returns hits:
 - `chat_title`, `chat_type`, `ts_start` / `ts_end`
 - `senders`, `snippet`
 - per-message `date`, `sender`, `message_link`, `chat_link`, and `link_kind` (`message` / `chat` / `none`)
+- per-message `has_photo` / `media_type` when the API provides photo markers
+- hit-level `nearby_photo_message_ids` for nearby photos to fetch with `telegram_get_photo`
+
+Search stays text-only (snippets may still show `[фото]` markers from the index). Use `telegram_get_photo` when a result or nearby message has a photo.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -19,6 +23,24 @@ Calls `POST {TG_SEARCH_API_URL}/search` with bearer auth and returns hits:
 | `from` | string | — | Inclusive start date (`YYYY-MM-DD` or ISO) |
 | `to` | string | — | Inclusive end date (`YYYY-MM-DD` or ISO) |
 | `limit` | integer | 10 | Max hits (1–50) |
+
+### `telegram_get_photo`
+
+Calls `GET {TG_SEARCH_API_URL}/photo?chat_id=&message_id=` with the same bearer credentials and returns:
+
+- a short JSON text block (`ok`, `chat_id`, `message_id`, `mime_type`, `bytes`)
+- an MCP `image` content block (base64 + mime type) so the assistant can view the photo
+
+Images are kept in memory only (never written to disk). Logs never include image bytes or message text.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `chat_id` | string or number | required | Chat id from a search hit |
+| `message_id` | integer or string | required | Message id that has a photo |
+
+Mapped API errors: not found, not a photo, not allowed, Telegram flood wait, session unavailable, unauthorized.
+
+> **tg-search contract:** `/photo` and the search photo fields are assumed until the parallel tg-search change lands. Align path/field names before deploy (see PR description).
 
 ## Environment
 
@@ -30,7 +52,7 @@ Calls `POST {TG_SEARCH_API_URL}/search` with bearer auth and returns hits:
 | `PORT` | no | `8798` | HTTP listen port |
 | `HOST` | no | `0.0.0.0` | HTTP bind address |
 
-OpenTelemetry variables match other GrokMCP servers (`OTEL_EXPORTER_OTLP_ENDPOINT`, etc.). Logs never include the token, query text, or snippets.
+OpenTelemetry variables match other GrokMCP servers (`OTEL_EXPORTER_OTLP_ENDPOINT`, etc.). Logs never include the token, query text, snippets, or image data.
 
 ## Development
 

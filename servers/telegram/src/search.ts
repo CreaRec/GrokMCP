@@ -17,6 +17,10 @@ export interface PresentedMessage {
   message_link: string | null;
   chat_link: string | null;
   link_kind: LinkKind;
+  /** True when this message has a downloadable photo (from tg-search). */
+  has_photo: boolean;
+  /** Upstream media type when provided (e.g. "photo"); null if absent. */
+  media_type: string | null;
 }
 
 export interface PresentedHit {
@@ -28,6 +32,11 @@ export interface PresentedHit {
   senders: string[];
   snippet: string | null;
   messages: PresentedMessage[];
+  /**
+   * Nearby photo message ids in the same chat (from tg-search).
+   * Use with telegram_get_photo + this hit's chat_id.
+   */
+  nearby_photo_message_ids: number[];
 }
 
 export interface SearchResult {
@@ -53,6 +62,10 @@ interface UpstreamMessage {
   sender?: string | null;
   message_link?: string | null;
   chat_link?: string | null;
+  has_photo?: boolean;
+  media_type?: string | null;
+  /** Alternate marker some APIs may use instead of has_photo. */
+  photo?: boolean;
 }
 
 interface UpstreamHit {
@@ -64,6 +77,8 @@ interface UpstreamHit {
   senders?: string[];
   snippet?: string;
   messages?: UpstreamMessage[];
+  nearby_photo_message_ids?: Array<number | string>;
+  nearby_photo_ids?: Array<number | string>;
 }
 
 interface UpstreamResponse {
@@ -73,10 +88,29 @@ interface UpstreamResponse {
   error?: string;
 }
 
+function asPhotoFlag(m: UpstreamMessage): boolean {
+  if (typeof m.has_photo === "boolean") return m.has_photo;
+  if (typeof m.photo === "boolean") return m.photo;
+  const media = typeof m.media_type === "string" ? m.media_type.trim().toLowerCase() : "";
+  return media === "photo" || media === "image";
+}
+
+function normalizeIdList(raw: Array<number | string> | undefined): number[] {
+  if (!raw?.length) return [];
+  const out: number[] = [];
+  for (const item of raw) {
+    const n = typeof item === "number" ? item : Number.parseInt(String(item).trim(), 10);
+    if (Number.isFinite(n) && Number.isInteger(n) && n > 0) out.push(n);
+  }
+  return out;
+}
+
 export function presentHit(hit: UpstreamHit): PresentedHit {
   const messages: PresentedMessage[] = (hit.messages ?? []).map((m) => {
     const message_link = m.message_link ?? null;
     const chat_link = m.chat_link ?? null;
+    const media_type =
+      typeof m.media_type === "string" && m.media_type.trim() ? m.media_type.trim() : null;
     return {
       id: Number(m.id),
       date: m.date ?? null,
@@ -84,6 +118,8 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
       message_link,
       chat_link,
       link_kind: linkKind(message_link, chat_link),
+      has_photo: asPhotoFlag(m),
+      media_type,
     };
   });
   return {
@@ -95,6 +131,9 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
     senders: hit.senders ?? [],
     snippet: hit.snippet ?? null,
     messages,
+    nearby_photo_message_ids: normalizeIdList(
+      hit.nearby_photo_message_ids ?? hit.nearby_photo_ids,
+    ),
   };
 }
 

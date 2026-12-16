@@ -11,11 +11,13 @@ import {
   resolveMcpSessionAction,
   SESSION_NOT_FOUND_MESSAGE,
 } from "./session.js";
+import { PhotoApiError, telegramGetPhoto } from "./photo.js";
 import { telegramSearch } from "./search.js";
 import {
   startTelemetry,
   shutdownTelemetry,
   withToolTelemetry,
+  type McpContentBlock,
 } from "./telemetry.js";
 
 const searchInput = {
@@ -29,8 +31,26 @@ const searchInput = {
   limit: z.number().int().min(1).max(50).optional().describe("Max hits (1-50, default 10)"),
 };
 
-function jsonResult(payload: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
+const photoInput = {
+  chat_id: z
+    .union([z.string(), z.number()])
+    .describe("Telegram chat id (from telegram_search hit.chat_id)"),
+  message_id: z
+    .union([z.number().int().positive(), z.string().min(1)])
+    .describe("Telegram message id that contains the photo"),
+};
+
+function jsonResult(payload: unknown, extra: McpContentBlock[] = []) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(payload) }, ...extra],
+  };
+}
+
+function toolError(message: string) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify({ ok: false, error: message }) }],
+    isError: true as const,
+  };
 }
 
 function createServer() {
@@ -45,7 +65,9 @@ function createServer() {
       description:
         "Search the owner's Telegram archive (local tg-search index). " +
         "Returns matching fragments with chat title, type, dates, senders, a snippet, " +
-        "and Telegram links (message deep link, chat link, or date only). " +
+        "Telegram links (message deep link, chat link, or date only), per-message photo markers " +
+        "(has_photo / media_type), and nearby_photo_message_ids when present. " +
+        "Search stays text-only; use telegram_get_photo with chat_id + message_id to view a photo. " +
         "No LLM / ask: this is search-only and does not send the archive off the server.",
       inputSchema: searchInput,
     },
@@ -56,7 +78,42 @@ function createServer() {
           return jsonResult({ ok: true, data });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          return jsonResult({ ok: false, error: message });
+          return toolError(message);
+        }
+      });
+    },
+  );
+
+  server.registerTool(
+    "telegram_get_photo",
+    {
+      description:
+        "Download one Telegram photo from the owner's archive by chat_id and message_id " +
+        "(from telegram_search has_photo / nearby_photo_message_ids). " +
+        "Returns the image as MCP image content so the assistant can see it. " +
+        "Does not write the image to disk.",
+      inputSchema: photoInput,
+    },
+    async (args) => {
+      return withToolTelemetry("telegram_get_photo", async () => {
+        try {
+          const photo = await telegramGetPhoto(args);
+          return jsonResult(
+            {
+              ok: true,
+              chat_id: photo.chat_id,
+              message_id: photo.message_id,
+              mime_type: photo.mimeType,
+              bytes: photo.byteLength,
+            },
+            [{ type: "image", data: photo.data, mimeType: photo.mimeType }],
+          );
+        } catch (err) {
+          if (err instanceof PhotoApiError) {
+            return toolError(err.message);
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          return toolError(message);
         }
       });
     },
