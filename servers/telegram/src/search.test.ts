@@ -40,11 +40,11 @@ describe("presentHit", () => {
     expect(hit.messages[0].link_kind).toBe("message");
     expect(hit.messages[0].has_photo).toBe(false);
     expect(hit.messages[0].media_type).toBeNull();
-    expect(hit.nearby_photo_message_ids).toEqual([]);
+    expect(hit.nearby).toEqual([]);
     expect(hit.snippet).toBe("hello");
   });
 
-  it("passes through photo markers and nearby photo ids", () => {
+  it("passes through photo markers and nearby neighbors", () => {
     const hit = presentHit({
       chat_id: "555",
       chat_title: "Alice",
@@ -59,7 +59,8 @@ describe("presentHit", () => {
         },
         {
           id: 10,
-          photo: true,
+          media_type: "video",
+          has_photo: false,
           message_link: null,
           chat_link: null,
         },
@@ -70,12 +71,20 @@ describe("presentHit", () => {
           chat_link: null,
         },
       ],
-      nearby_photo_message_ids: [8, "12", 0, "x"],
+      nearby: [
+        { id: 8, media_type: "photo", has_photo: true, relation: "before" },
+        { id: 12, media_type: null, has_photo: false, relation: "after" },
+        { id: 13, media_type: "photo", has_photo: true, relation: "sideways" },
+      ],
     });
     expect(hit.messages[0]).toMatchObject({ has_photo: true, media_type: "photo" });
-    expect(hit.messages[1].has_photo).toBe(true);
-    expect(hit.messages[2].has_photo).toBe(true);
-    expect(hit.nearby_photo_message_ids).toEqual([8, 12]);
+    expect(hit.messages[1].has_photo).toBe(false);
+    // media_type "image" is not a Telegram photo in tg-search
+    expect(hit.messages[2].has_photo).toBe(false);
+    expect(hit.nearby).toEqual([
+      { id: 8, media_type: "photo", has_photo: true, relation: "before" },
+      { id: 12, media_type: null, has_photo: false, relation: "after" },
+    ]);
   });
 });
 
@@ -129,7 +138,7 @@ describe("telegramSearch", () => {
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0].messages[0].link_kind).toBe("chat");
     expect(result.hits[0].messages[0].has_photo).toBe(false);
-    expect(result.hits[0].nearby_photo_message_ids).toEqual([]);
+    expect(result.hits[0].nearby).toEqual([]);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 

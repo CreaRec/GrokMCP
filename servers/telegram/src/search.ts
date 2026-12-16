@@ -17,10 +17,18 @@ export interface PresentedMessage {
   message_link: string | null;
   chat_link: string | null;
   link_kind: LinkKind;
-  /** True when this message has a downloadable photo (from tg-search). */
+  /** True when media_type === "photo" (from tg-search). */
   has_photo: boolean;
   /** Upstream media type when provided (e.g. "photo"); null if absent. */
   media_type: string | null;
+}
+
+/** Neighbor outside the hit's message-id range (tg-search `nearby[]`). */
+export interface PresentedNearby {
+  id: number;
+  media_type: string | null;
+  has_photo: boolean;
+  relation: "before" | "after";
 }
 
 export interface PresentedHit {
@@ -33,10 +41,10 @@ export interface PresentedHit {
   snippet: string | null;
   messages: PresentedMessage[];
   /**
-   * Nearby photo message ids in the same chat (from tg-search).
-   * Use with telegram_get_photo + this hit's chat_id.
+   * Nearby messages (before/after the chunk). Prefer entries with has_photo
+   * when calling telegram_get_photo with this hit's chat_id.
    */
-  nearby_photo_message_ids: number[];
+  nearby: PresentedNearby[];
 }
 
 export interface SearchResult {
@@ -64,8 +72,13 @@ interface UpstreamMessage {
   chat_link?: string | null;
   has_photo?: boolean;
   media_type?: string | null;
-  /** Alternate marker some APIs may use instead of has_photo. */
-  photo?: boolean;
+}
+
+interface UpstreamNearby {
+  id?: number | string;
+  media_type?: string | null;
+  has_photo?: boolean;
+  relation?: string;
 }
 
 interface UpstreamHit {
@@ -77,8 +90,7 @@ interface UpstreamHit {
   senders?: string[];
   snippet?: string;
   messages?: UpstreamMessage[];
-  nearby_photo_message_ids?: Array<number | string>;
-  nearby_photo_ids?: Array<number | string>;
+  nearby?: UpstreamNearby[];
 }
 
 interface UpstreamResponse {
@@ -88,19 +100,29 @@ interface UpstreamResponse {
   error?: string;
 }
 
-function asPhotoFlag(m: UpstreamMessage): boolean {
-  if (typeof m.has_photo === "boolean") return m.has_photo;
-  if (typeof m.photo === "boolean") return m.photo;
-  const media = typeof m.media_type === "string" ? m.media_type.trim().toLowerCase() : "";
-  return media === "photo" || media === "image";
+/** Match tg-search: has_photo is true only for media_type === "photo". */
+export function hasPhotoMedia(mediaType: string | null | undefined, hasPhoto?: boolean): boolean {
+  if (typeof hasPhoto === "boolean") return hasPhoto;
+  return mediaType === "photo";
 }
 
-function normalizeIdList(raw: Array<number | string> | undefined): number[] {
+function normalizeNearby(raw: UpstreamNearby[] | undefined): PresentedNearby[] {
   if (!raw?.length) return [];
-  const out: number[] = [];
+  const out: PresentedNearby[] = [];
   for (const item of raw) {
-    const n = typeof item === "number" ? item : Number.parseInt(String(item).trim(), 10);
-    if (Number.isFinite(n) && Number.isInteger(n) && n > 0) out.push(n);
+    const id =
+      typeof item.id === "number" ? item.id : Number.parseInt(String(item.id ?? "").trim(), 10);
+    if (!Number.isFinite(id) || !Number.isInteger(id) || id <= 0) continue;
+    const relation = item.relation === "before" || item.relation === "after" ? item.relation : null;
+    if (!relation) continue;
+    const media_type =
+      typeof item.media_type === "string" && item.media_type.trim() ? item.media_type.trim() : null;
+    out.push({
+      id,
+      media_type,
+      has_photo: hasPhotoMedia(media_type, item.has_photo),
+      relation,
+    });
   }
   return out;
 }
@@ -118,7 +140,7 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
       message_link,
       chat_link,
       link_kind: linkKind(message_link, chat_link),
-      has_photo: asPhotoFlag(m),
+      has_photo: hasPhotoMedia(media_type, m.has_photo),
       media_type,
     };
   });
@@ -131,9 +153,7 @@ export function presentHit(hit: UpstreamHit): PresentedHit {
     senders: hit.senders ?? [],
     snippet: hit.snippet ?? null,
     messages,
-    nearby_photo_message_ids: normalizeIdList(
-      hit.nearby_photo_message_ids ?? hit.nearby_photo_ids,
-    ),
+    nearby: normalizeNearby(hit.nearby),
   };
 }
 

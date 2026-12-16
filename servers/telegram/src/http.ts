@@ -66,7 +66,7 @@ function createServer() {
         "Search the owner's Telegram archive (local tg-search index). " +
         "Returns matching fragments with chat title, type, dates, senders, a snippet, " +
         "Telegram links (message deep link, chat link, or date only), per-message photo markers " +
-        "(has_photo / media_type), and nearby_photo_message_ids when present. " +
+        "(has_photo / media_type), and nearby[] neighbors (id, has_photo, relation before|after). " +
         "Search stays text-only; use telegram_get_photo with chat_id + message_id to view a photo. " +
         "No LLM / ask: this is search-only and does not send the archive off the server.",
       inputSchema: searchInput,
@@ -89,7 +89,7 @@ function createServer() {
     {
       description:
         "Download one Telegram photo from the owner's archive by chat_id and message_id " +
-        "(from telegram_search has_photo / nearby_photo_message_ids). " +
+        "(from telegram_search messages[].has_photo or nearby[] entries with has_photo). " +
         "Returns the image as MCP image content so the assistant can see it. " +
         "Does not write the image to disk.",
       inputSchema: photoInput,
