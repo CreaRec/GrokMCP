@@ -477,7 +477,8 @@ describe("torrent_pause / torrent_resume", () => {
         return new Response("", { status: 200 });
       }
       if (url.includes("/api/v2/torrents/info")) {
-        expect(url).toContain("hashes=all");
+        const infoUrl = new URL(url);
+        expect(infoUrl.searchParams.has("hashes")).toBe(false);
         return jsonResponse([{ hash: "aabb", name: "T", state: "queuedDL" }]);
       }
       throw new Error(url);

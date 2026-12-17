@@ -539,7 +539,8 @@ async function torrentAction(
   } else {
     await client.startTorrents(hashes);
   }
-  const hashesParam = hashes.length === 1 && hashes[0] === "all" ? "all" : hashes.join("|");
+  // /torrents/info does not treat hashes=all as a wildcard; omit hashes to list every torrent.
+  const hashesParam = args.all === true ? undefined : hashes.join("|");
   const torrents = await client.listTorrents(undefined, hashesParam);
   return {
     action,
