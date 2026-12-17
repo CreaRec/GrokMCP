@@ -11,6 +11,8 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentPause,
+  torrentResume,
 } from "./tools.js";
 
 const baseConfig: MediaConfig = {
@@ -421,5 +423,124 @@ describe("media_delete", () => {
     );
     expect(done.deleted).toBe(true);
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+});
+
+function qbitLoginOk() {
+  return new Response("Ok.", {
+    status: 200,
+    headers: { "set-cookie": "SID=cookie-value; Path=/" },
+  });
+}
+
+describe("torrent_pause / torrent_resume", () => {
+  it("pauses by hashes via /stop and re-reads torrent state", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/stop")) {
+        expect(init?.method).toBe("POST");
+        expect(String(init?.body)).toBe("hashes=deadbeef%7Ccafebabe");
+        expect((init?.headers as Record<string, string>)["Content-Type"]).toBe(
+          "application/x-www-form-urlencoded",
+        );
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        expect(url).toContain("hashes=deadbeef%7Ccafebabe");
+        return jsonResponse([
+          { hash: "deadbeef", name: "A", state: "stoppedDL" },
+          { hash: "cafebabe", name: "B", state: "stoppedDL" },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentPause(
+      { hashes: ["deadbeef", "cafebabe"] },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toEqual({
+      action: "pause",
+      hashes: ["deadbeef", "cafebabe"],
+      torrents: [
+        { hash: "deadbeef", name: "A", state: "stoppedDL" },
+        { hash: "cafebabe", name: "B", state: "stoppedDL" },
+      ],
+    });
+  });
+
+  it("resumes all torrents via /start", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/start")) {
+        expect(String(init?.body)).toBe("hashes=all");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        const infoUrl = new URL(url);
+        expect(infoUrl.searchParams.has("hashes")).toBe(false);
+        return jsonResponse([{ hash: "aabb", name: "T", state: "queuedDL" }]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentResume({ all: true }, { config: baseConfig, fetchImpl });
+    expect(result).toEqual({
+      action: "resume",
+      hashes: ["all"],
+      torrents: [{ hash: "aabb", name: "T", state: "queuedDL" }],
+    });
+  });
+
+  it("falls back to /pause and /resume when stop/start return 404", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/stop")) {
+        return new Response("Not Found", { status: 404, statusText: "Not Found" });
+      }
+      if (url.endsWith("/api/v2/torrents/pause")) {
+        expect(String(init?.body)).toBe("hashes=deadbeef");
+        return new Response("", { status: 200 });
+      }
+      if (url.endsWith("/api/v2/torrents/start")) {
+        return new Response("Not Found", { status: 404, statusText: "Not Found" });
+      }
+      if (url.endsWith("/api/v2/torrents/resume")) {
+        expect(String(init?.body)).toBe("hashes=deadbeef");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        return jsonResponse([{ hash: "deadbeef", name: "T", state: "pausedDL" }]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const paused = await torrentPause(
+      { hashes: ["deadbeef"] },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(paused.action).toBe("pause");
+    expect(paused.torrents[0]?.state).toBe("pausedDL");
+
+    const resumed = await torrentResume(
+      { hashes: ["deadbeef"] },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(resumed.action).toBe("resume");
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).endsWith("/api/v2/torrents/pause"))).toBe(
+      true,
+    );
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).endsWith("/api/v2/torrents/resume"))).toBe(
+      true,
+    );
+  });
+
+  it("rejects missing hashes/all and both together", async () => {
+    await expect(torrentPause({}, { config: baseConfig })).rejects.toThrow(
+      /hashes|all/,
+    );
+    await expect(
+      torrentResume({ hashes: ["abc"], all: true }, { config: baseConfig }),
+    ).rejects.toThrow(/not both|hashes|all/);
   });
 });

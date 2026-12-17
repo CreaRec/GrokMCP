@@ -22,6 +22,8 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentPause,
+  torrentResume,
 } from "./tools.js";
 
 const toolDefinitions = [
@@ -144,6 +146,48 @@ const toolDefinitions = [
       properties: {
         filter: { type: "string" },
         source: { type: "string", enum: ["all", "sonarr", "radarr", "qbit"] },
+      },
+    },
+  },
+  {
+    name: "torrent_pause",
+    description:
+      "Pause (stop) one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+      "or all:true to pause every torrent. Uses WebUI API stop (5.x) with pause fallback (4.x). " +
+      "Returns updated hash/name/state (e.g. stoppedDL).",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hashes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Torrent hashes (from queue_status). Mutually exclusive with all.",
+        },
+        all: {
+          type: "boolean",
+          description: "If true, pause every torrent. Mutually exclusive with hashes.",
+        },
+      },
+    },
+  },
+  {
+    name: "torrent_resume",
+    description:
+      "Resume (start) one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+      "or all:true to resume every torrent. Uses WebUI API start (5.x) with resume fallback (4.x). " +
+      "Returns updated hash/name/state (e.g. queuedDL).",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hashes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Torrent hashes (from queue_status). Mutually exclusive with all.",
+        },
+        all: {
+          type: "boolean",
+          description: "If true, resume every torrent. Mutually exclusive with hashes.",
+        },
       },
     },
   },
@@ -316,6 +360,36 @@ async function main() {
             .safeParse(args);
           if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
           return runTool("queue_status", () => queueStatus(parsed.data));
+        }
+        case "torrent_pause": {
+          const parsed = z
+            .object({
+              hashes: z.array(z.string().min(1)).min(1).optional(),
+              all: z.literal(true).optional(),
+            })
+            .strict()
+            .refine(
+              (v) => (v.all === true) !== Boolean(v.hashes?.length),
+              { message: "Provide either hashes or all: true" },
+            )
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_pause", () => torrentPause(parsed.data));
+        }
+        case "torrent_resume": {
+          const parsed = z
+            .object({
+              hashes: z.array(z.string().min(1)).min(1).optional(),
+              all: z.literal(true).optional(),
+            })
+            .strict()
+            .refine(
+              (v) => (v.all === true) !== Boolean(v.hashes?.length),
+              { message: "Provide either hashes or all: true" },
+            )
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_resume", () => torrentResume(parsed.data));
         }
         case "manual_import": {
           const parsed = z

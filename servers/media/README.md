@@ -15,7 +15,9 @@ Default upstreams point at the debian host on Tailscale (`100.118.169.52`).
 | `media_options` | Quality profiles, root folders, tags, download clients (+ optional Seerr status) |
 | `media_add` | Add series (`tvdbId`) or movie (`tmdbId`); defaults first profile/root |
 | `release_grab` | Grab via `sonarr` / `radarr` / `prowlarr` (`guid` + `indexerId`) |
-| `queue_status` | Sonarr/Radarr queues + qBittorrent torrents |
+| `queue_status` | Sonarr/Radarr queues + qBittorrent torrents (use for hashes) |
+| `torrent_pause` | Pause qBittorrent torrents (`hashes` or `all: true`; WebUI stop/pause) |
+| `torrent_resume` | Resume qBittorrent torrents (`hashes` or `all: true`; WebUI start/resume) |
 | `manual_import` | List candidates or execute `ManualImport` (`mode: list\|import`) |
 | `media_delete` | **Destructive** — queue / torrent / series / movie; requires `confirm: true` |
 

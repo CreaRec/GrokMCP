@@ -27,6 +27,8 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentPause,
+  torrentResume,
 } from "./tools.js";
 
 function jsonResult(payload: unknown) {
@@ -182,6 +184,58 @@ function createServer() {
       },
     },
     async (args) => runTool("queue_status", () => queueStatus(args)),
+  );
+
+  const torrentHashesSchema = {
+    hashes: z
+      .array(z.string().min(1))
+      .min(1)
+      .optional()
+      .describe("Torrent hashes from queue_status. Mutually exclusive with all."),
+    all: z
+      .literal(true)
+      .optional()
+      .describe("If true, apply to every torrent. Mutually exclusive with hashes."),
+  };
+
+  server.registerTool(
+    "torrent_pause",
+    {
+      description:
+        "Pause (stop) one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+        "or all:true to pause every torrent. Uses WebUI API stop (5.x) with pause fallback (4.x). " +
+        "Returns updated hash/name/state (e.g. stoppedDL).",
+      inputSchema: torrentHashesSchema,
+    },
+    async (args) => {
+      if ((args.all === true) === Boolean(args.hashes?.length)) {
+        return jsonResult({
+          ok: false,
+          error: "Provide either hashes or all: true",
+        });
+      }
+      return runTool("torrent_pause", () => torrentPause(args));
+    },
+  );
+
+  server.registerTool(
+    "torrent_resume",
+    {
+      description:
+        "Resume (start) one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+        "or all:true to resume every torrent. Uses WebUI API start (5.x) with resume fallback (4.x). " +
+        "Returns updated hash/name/state (e.g. queuedDL).",
+      inputSchema: torrentHashesSchema,
+    },
+    async (args) => {
+      if ((args.all === true) === Boolean(args.hashes?.length)) {
+        return jsonResult({
+          ok: false,
+          error: "Provide either hashes or all: true",
+        });
+      }
+      return runTool("torrent_resume", () => torrentResume(args));
+    },
   );
 
   server.registerTool(

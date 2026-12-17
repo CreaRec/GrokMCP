@@ -967,9 +967,12 @@ export class QbitClient {
     }
   }
 
-  async listTorrents(filter?: string): Promise<QbitTorrent[]> {
-    const qs = filter ? `?filter=${encodeURIComponent(filter)}` : "";
-    const body = await this.request(`/api/v2/torrents/info${qs}`);
+  async listTorrents(filter?: string, hashes?: string): Promise<QbitTorrent[]> {
+    const params = new URLSearchParams();
+    if (filter) params.set("filter", filter);
+    if (hashes) params.set("hashes", hashes);
+    const qs = params.toString();
+    const body = await this.request(`/api/v2/torrents/info${qs ? `?${qs}` : ""}`);
     return asArray<Record<string, unknown>>(body).map((t) => ({
       hash: String(t.hash ?? ""),
       name: String(t.name ?? ""),
@@ -992,6 +995,48 @@ export class QbitClient {
       body: body.toString(),
       form: true,
     });
+  }
+
+  /**
+   * Pause torrents (qBittorrent 5.x: POST /torrents/stop; 4.x fallback: /torrents/pause).
+   * `hashes` is `|`-separated values, or the single token `all`.
+   */
+  async stopTorrents(hashes: string[]): Promise<void> {
+    await this.postTorrentsAction(hashes, "stop", "pause");
+  }
+
+  /**
+   * Resume torrents (qBittorrent 5.x: POST /torrents/start; 4.x fallback: /torrents/resume).
+   * `hashes` is `|`-separated values, or the single token `all`.
+   */
+  async startTorrents(hashes: string[]): Promise<void> {
+    await this.postTorrentsAction(hashes, "start", "resume");
+  }
+
+  private async postTorrentsAction(
+    hashes: string[],
+    primary: "stop" | "start",
+    fallback: "pause" | "resume",
+  ): Promise<void> {
+    const hashesParam = hashes.length === 1 && hashes[0] === "all" ? "all" : hashes.join("|");
+    const body = new URLSearchParams({ hashes: hashesParam });
+    try {
+      await this.request(`/api/v2/torrents/${primary}`, {
+        method: "POST",
+        body: body.toString(),
+        form: true,
+      });
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 404) {
+        await this.request(`/api/v2/torrents/${fallback}`, {
+          method: "POST",
+          body: body.toString(),
+          form: true,
+        });
+        return;
+      }
+      throw err;
+    }
   }
 }
 
