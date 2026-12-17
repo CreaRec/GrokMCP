@@ -27,8 +27,13 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentAdd,
+  torrentFilePriority,
+  torrentFiles,
   torrentPause,
+  torrentRecheck,
   torrentResume,
+  torrentSetCategory,
 } from "./tools.js";
 
 function jsonResult(payload: unknown) {
@@ -235,6 +240,130 @@ function createServer() {
         });
       }
       return runTool("torrent_resume", () => torrentResume(args));
+    },
+  );
+
+  server.registerTool(
+    "torrent_add",
+    {
+      description:
+        "Add a torrent to qBittorrent via magnet/http(s) .torrent URLs and/or base64-encoded .torrent bytes. " +
+        "Optional category (e.g. radarr/sonarr), savepath, and paused. On qBittorrent 5.x the WebUI field is " +
+        "`stopped` (tool arg `paused` maps to stopped+paused). Use queue_status (source: qbit) for hashes afterward.",
+      inputSchema: {
+        urls: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe("Magnet link(s) or http/https .torrent URL(s)"),
+        torrentBase64: z
+          .string()
+          .optional()
+          .describe("Base64-encoded .torrent file bytes"),
+        filename: z
+          .string()
+          .optional()
+          .describe('Filename for torrentBase64 upload (default "upload.torrent")'),
+        category: z.string().optional().describe("Torrent category (e.g. radarr, sonarr)"),
+        savepath: z.string().optional().describe("Download save path"),
+        paused: z
+          .boolean()
+          .optional()
+          .describe("If true, add stopped/paused (qBittorrent 5.x uses stopped=true/false)"),
+      },
+    },
+    async (args) => {
+      const hasUrls = Array.isArray(args.urls)
+        ? args.urls.some((u) => u.trim())
+        : Boolean(args.urls?.trim());
+      if (!hasUrls && !args.torrentBase64) {
+        return jsonResult({
+          ok: false,
+          error: "Provide urls and/or torrentBase64",
+        });
+      }
+      return runTool("torrent_add", () => torrentAdd(args));
+    },
+  );
+
+  server.registerTool(
+    "torrent_files",
+    {
+      description:
+        "List files inside a qBittorrent torrent (index, name, size, progress, priority). " +
+        "Pass hash from queue_status (source: qbit).",
+      inputSchema: {
+        hash: z.string().min(1).describe("Torrent hash from queue_status"),
+      },
+    },
+    async (args) => runTool("torrent_files", () => torrentFiles(args)),
+  );
+
+  server.registerTool(
+    "torrent_file_priority",
+    {
+      description:
+        "Set download priority for selected files in a torrent (skip/normal/high/max or 0/1/6/7). " +
+        "Pass hash from queue_status and fileIds from torrent_files. Re-reads and returns updated file entries.",
+      inputSchema: {
+        hash: z.string().min(1).describe("Torrent hash from queue_status"),
+        fileIds: z
+          .array(z.number().int().min(0))
+          .min(1)
+          .describe("File indexes from torrent_files"),
+        priority: z
+          .union([
+            z.enum(["skip", "normal", "high", "max"]),
+            z.literal(0),
+            z.literal(1),
+            z.literal(6),
+            z.literal(7),
+          ])
+          .describe("Priority label or numeric code (0=skip, 1=normal, 6=high, 7=max)"),
+      },
+    },
+    async (args) => runTool("torrent_file_priority", () => torrentFilePriority(args)),
+  );
+
+  server.registerTool(
+    "torrent_set_category",
+    {
+      description:
+        "Set or clear qBittorrent torrent category. Pass hashes from queue_status (source: qbit), " +
+        "or all:true. Empty string category clears the category. Returns updated hash/name/state/category.",
+      inputSchema: {
+        ...torrentHashesSchema,
+        category: z
+          .string()
+          .describe('Category name; empty string "" clears category'),
+      },
+    },
+    async (args) => {
+      if ((args.all === true) === Boolean(args.hashes?.length)) {
+        return jsonResult({
+          ok: false,
+          error: "Provide either hashes or all: true",
+        });
+      }
+      return runTool("torrent_set_category", () => torrentSetCategory(args));
+    },
+  );
+
+  server.registerTool(
+    "torrent_recheck",
+    {
+      description:
+        "Recheck one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+        "or all:true. Returns updated hash/name/state.",
+      inputSchema: torrentHashesSchema,
+    },
+    async (args) => {
+      if ((args.all === true) === Boolean(args.hashes?.length)) {
+        return jsonResult({
+          ok: false,
+          error: "Provide either hashes or all: true",
+        });
+      }
+      return runTool("torrent_recheck", () => torrentRecheck(args));
     },
   );
 

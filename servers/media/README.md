@@ -18,6 +18,11 @@ Default upstreams point at the debian host on Tailscale (`100.118.169.52`).
 | `queue_status` | Sonarr/Radarr queues + qBittorrent torrents (use for hashes) |
 | `torrent_pause` | Pause qBittorrent torrents (`hashes` or `all: true`; WebUI stop/pause) |
 | `torrent_resume` | Resume qBittorrent torrents (`hashes` or `all: true`; WebUI start/resume) |
+| `torrent_add` | Add via magnet/URL (`urls`) and/or base64 `.torrent` (`torrentBase64`); optional `category` / `savepath` / `paused` (5.x sends `stopped`) |
+| `torrent_files` | List files in a torrent (`hash` from `queue_status`) with size/progress/priority |
+| `torrent_file_priority` | Set file priority (`skip`/`normal`/`high`/`max` or `0`/`1`/`6`/`7`) for `fileIds` |
+| `torrent_set_category` | Set/clear category (`hashes` or `all: true`; `""` clears) |
+| `torrent_recheck` | Recheck torrents (`hashes` or `all: true`) |
 | `manual_import` | List candidates or execute `ManualImport` (`mode: list\|import`) |
 | `media_delete` | **Destructive** — queue / torrent / series / movie; requires `confirm: true` |
 

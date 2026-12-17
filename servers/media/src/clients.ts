@@ -872,6 +872,54 @@ export interface QbitTorrent {
   category: string | null;
 }
 
+export type QbitFilePriority = 0 | 1 | 6 | 7;
+
+export type QbitFilePriorityLabel = "skip" | "normal" | "high" | "max";
+
+export interface QbitTorrentFile {
+  index: number;
+  name: string;
+  sizeBytes: number;
+  sizeGb: number | null;
+  progress: number;
+  priority: number;
+  priorityLabel: QbitFilePriorityLabel | string;
+}
+
+const QBIT_PRIORITY_LABELS: Record<number, QbitFilePriorityLabel> = {
+  0: "skip",
+  1: "normal",
+  6: "high",
+  7: "max",
+};
+
+export function qbitPriorityLabel(priority: number): QbitFilePriorityLabel | string {
+  return QBIT_PRIORITY_LABELS[priority] ?? String(priority);
+}
+
+export function qbitPriorityCode(
+  priority: QbitFilePriorityLabel | QbitFilePriority,
+): QbitFilePriority {
+  if (typeof priority === "number") {
+    if (priority === 0 || priority === 1 || priority === 6 || priority === 7) {
+      return priority;
+    }
+    throw new Error(`Invalid file priority code: ${priority} (expected 0, 1, 6, or 7)`);
+  }
+  switch (priority) {
+    case "skip":
+      return 0;
+    case "normal":
+      return 1;
+    case "high":
+      return 6;
+    case "max":
+      return 7;
+    default:
+      throw new Error(`Invalid file priority: ${String(priority)}`);
+  }
+}
+
 export class QbitClient {
   private cookie: string | null = null;
 
@@ -924,16 +972,23 @@ export class QbitClient {
 
   private async request(
     path: string,
-    init: { method?: string; body?: string; form?: boolean } = {},
+    init: {
+      method?: string;
+      body?: string | FormData;
+      form?: boolean;
+      raw?: boolean;
+    } = {},
   ): Promise<unknown> {
     await this.ensureLogin();
     const headers: Record<string, string> = {
       Cookie: this.cookie!,
       Referer: this.config.qbitUrl,
     };
-    if (init.form) {
+    // FormData must not set Content-Type — fetch supplies multipart boundary.
+    if (init.form && !(init.body instanceof FormData)) {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
     }
+    const raw = init.raw ?? path.includes("/auth/");
 
     try {
       const res = await requestJson({
@@ -944,7 +999,7 @@ export class QbitClient {
         body: init.body,
         timeoutMs: this.config.timeoutMs,
         fetchImpl: this.fetchImpl,
-        raw: path.includes("/auth/"),
+        raw,
       });
       return res.body;
     } catch (err) {
@@ -960,6 +1015,7 @@ export class QbitClient {
           body: init.body,
           timeoutMs: this.config.timeoutMs,
           fetchImpl: this.fetchImpl,
+          raw,
         });
         return res.body;
       }
@@ -1037,6 +1093,112 @@ export class QbitClient {
       }
       throw err;
     }
+  }
+
+  /**
+   * Add torrents via multipart POST /torrents/add.
+   * qBittorrent 5.x uses form field `stopped` (not `paused`); we send both when `paused` is set.
+   */
+  async addTorrent(opts: {
+    urls?: string;
+    torrentBytes?: Uint8Array;
+    filename?: string;
+    category?: string;
+    savepath?: string;
+    paused?: boolean;
+  }): Promise<string> {
+    const form = new FormData();
+    if (opts.urls) {
+      form.append("urls", opts.urls);
+    }
+    if (opts.torrentBytes) {
+      const filename = opts.filename?.trim() || "upload.torrent";
+      // Buffer/Uint8Array → Blob for Node 20+ FormData file fields
+      const blob = new Blob([opts.torrentBytes], { type: "application/x-bittorrent" });
+      form.append("torrents", blob, filename);
+    }
+    if (opts.category !== undefined) {
+      form.append("category", opts.category);
+    }
+    if (opts.savepath !== undefined) {
+      form.append("savepath", opts.savepath);
+    }
+    if (opts.paused !== undefined) {
+      const value = opts.paused ? "true" : "false";
+      // 5.x primary field; also send legacy `paused` for older WebUI builds.
+      form.append("stopped", value);
+      form.append("paused", value);
+    }
+
+    const body = await this.request("/api/v2/torrents/add", {
+      method: "POST",
+      body: form,
+      raw: true,
+    });
+    const text = typeof body === "string" ? body.trim() : String(body ?? "").trim();
+    if (text === "Fails.") {
+      throw new Error('qBittorrent failed to add torrent(s) (response: "Fails.")');
+    }
+    return text || "Ok.";
+  }
+
+  async listTorrentFiles(hash: string): Promise<QbitTorrentFile[]> {
+    const body = await this.request(
+      `/api/v2/torrents/files?hash=${encodeURIComponent(hash)}`,
+    );
+    return asArray<Record<string, unknown>>(body).map((f, i) => {
+      const index = typeof f.index === "number" ? f.index : i;
+      const sizeBytes = typeof f.size === "number" ? f.size : 0;
+      const priority = typeof f.priority === "number" ? f.priority : 1;
+      const progress =
+        typeof f.progress === "number" ? Math.round(f.progress * 1000) / 10 : 0;
+      return {
+        index,
+        name: typeof f.name === "string" ? f.name : "",
+        sizeBytes,
+        sizeGb: bytesToGb(sizeBytes),
+        progress,
+        priority,
+        priorityLabel: qbitPriorityLabel(priority),
+      };
+    });
+  }
+
+  async setFilePriority(
+    hash: string,
+    fileIds: number[],
+    priority: QbitFilePriority,
+  ): Promise<void> {
+    const body = new URLSearchParams({
+      hash,
+      id: fileIds.join("|"),
+      priority: String(priority),
+    });
+    await this.request("/api/v2/torrents/filePrio", {
+      method: "POST",
+      body: body.toString(),
+      form: true,
+    });
+  }
+
+  async setCategory(hashes: string[], category: string): Promise<void> {
+    const hashesParam = hashes.length === 1 && hashes[0] === "all" ? "all" : hashes.join("|");
+    const body = new URLSearchParams({ hashes: hashesParam, category });
+    await this.request("/api/v2/torrents/setCategory", {
+      method: "POST",
+      body: body.toString(),
+      form: true,
+    });
+  }
+
+  async recheckTorrents(hashes: string[]): Promise<void> {
+    const hashesParam = hashes.length === 1 && hashes[0] === "all" ? "all" : hashes.join("|");
+    const body = new URLSearchParams({ hashes: hashesParam });
+    await this.request("/api/v2/torrents/recheck", {
+      method: "POST",
+      body: body.toString(),
+      form: true,
+    });
   }
 }
 
