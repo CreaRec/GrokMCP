@@ -22,8 +22,13 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentAdd,
+  torrentFilePriority,
+  torrentFiles,
   torrentPause,
+  torrentRecheck,
   torrentResume,
+  torrentSetCategory,
 } from "./tools.js";
 
 const toolDefinitions = [
@@ -187,6 +192,123 @@ const toolDefinitions = [
         all: {
           type: "boolean",
           description: "If true, resume every torrent. Mutually exclusive with hashes.",
+        },
+      },
+    },
+  },
+  {
+    name: "torrent_add",
+    description:
+      "Add a torrent to qBittorrent via magnet/http(s) .torrent URLs and/or base64-encoded .torrent bytes. " +
+      "Optional category (e.g. radarr/sonarr), savepath, and paused. On qBittorrent 5.x the WebUI field is " +
+      "`stopped` (tool arg `paused` maps to stopped+paused). Use queue_status (source: qbit) for hashes afterward.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        urls: {
+          oneOf: [
+            { type: "string" },
+            { type: "array", items: { type: "string" } },
+          ],
+          description: "Magnet link(s) or http/https .torrent URL(s); joined by newlines in the API.",
+        },
+        torrentBase64: {
+          type: "string",
+          description: "Base64-encoded .torrent file bytes (form field torrents).",
+        },
+        filename: {
+          type: "string",
+          description: 'Filename for torrentBase64 upload (default "upload.torrent").',
+        },
+        category: { type: "string", description: "Torrent category (e.g. radarr, sonarr)." },
+        savepath: { type: "string", description: "Download save path." },
+        paused: {
+          type: "boolean",
+          description:
+            "If true, add stopped/paused. qBittorrent 5.x uses form field stopped=true/false.",
+        },
+      },
+    },
+  },
+  {
+    name: "torrent_files",
+    description:
+      "List files inside a qBittorrent torrent (index, name, size, progress, priority). " +
+      "Pass hash from queue_status (source: qbit).",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hash: { type: "string", description: "Torrent hash from queue_status." },
+      },
+      required: ["hash"],
+    },
+  },
+  {
+    name: "torrent_file_priority",
+    description:
+      "Set download priority for selected files in a torrent (skip/normal/high/max or 0/1/6/7). " +
+      "Pass hash from queue_status and fileIds from torrent_files. Re-reads and returns updated file entries.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hash: { type: "string", description: "Torrent hash from queue_status." },
+        fileIds: {
+          type: "array",
+          items: { type: "integer", minimum: 0 },
+          description: "File indexes from torrent_files.",
+        },
+        priority: {
+          oneOf: [
+            { type: "string", enum: ["skip", "normal", "high", "max"] },
+            { type: "integer", enum: [0, 1, 6, 7] },
+          ],
+          description: "Priority label or numeric code (0=skip, 1=normal, 6=high, 7=max).",
+        },
+      },
+      required: ["hash", "fileIds", "priority"],
+    },
+  },
+  {
+    name: "torrent_set_category",
+    description:
+      "Set or clear qBittorrent torrent category. Pass hashes from queue_status (source: qbit), " +
+      "or all:true. Empty string category clears the category. Returns updated hash/name/state/category.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hashes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Torrent hashes (from queue_status). Mutually exclusive with all.",
+        },
+        all: {
+          type: "boolean",
+          description: "If true, apply to every torrent. Mutually exclusive with hashes.",
+        },
+        category: {
+          type: "string",
+          description: 'Category name; empty string "" clears category.',
+        },
+      },
+      required: ["category"],
+    },
+  },
+  {
+    name: "torrent_recheck",
+    description:
+      "Recheck one or more qBittorrent torrents. Pass hashes from queue_status (source: qbit), " +
+      "or all:true. Returns updated hash/name/state.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        hashes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Torrent hashes (from queue_status). Mutually exclusive with all.",
+        },
+        all: {
+          type: "boolean",
+          description: "If true, recheck every torrent. Mutually exclusive with hashes.",
         },
       },
     },
@@ -390,6 +512,88 @@ async function main() {
             .safeParse(args);
           if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
           return runTool("torrent_resume", () => torrentResume(parsed.data));
+        }
+        case "torrent_add": {
+          const parsed = z
+            .object({
+              urls: z.union([z.string(), z.array(z.string())]).optional(),
+              torrentBase64: z.string().optional(),
+              filename: z.string().optional(),
+              category: z.string().optional(),
+              savepath: z.string().optional(),
+              paused: z.boolean().optional(),
+            })
+            .strict()
+            .refine(
+              (v) => {
+                const hasUrls = Array.isArray(v.urls)
+                  ? v.urls.some((u) => u.trim())
+                  : Boolean(v.urls?.trim());
+                const hasFile = Boolean(v.torrentBase64);
+                return hasUrls || hasFile;
+              },
+              { message: "Provide urls and/or torrentBase64" },
+            )
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_add", () => torrentAdd(parsed.data));
+        }
+        case "torrent_files": {
+          const parsed = z
+            .object({ hash: z.string().min(1) })
+            .strict()
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_files", () => torrentFiles(parsed.data));
+        }
+        case "torrent_file_priority": {
+          const parsed = z
+            .object({
+              hash: z.string().min(1),
+              fileIds: z.array(z.number().int().min(0)).min(1),
+              priority: z.union([
+                z.enum(["skip", "normal", "high", "max"]),
+                z.literal(0),
+                z.literal(1),
+                z.literal(6),
+                z.literal(7),
+              ]),
+            })
+            .strict()
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_file_priority", () => torrentFilePriority(parsed.data));
+        }
+        case "torrent_set_category": {
+          const parsed = z
+            .object({
+              hashes: z.array(z.string().min(1)).min(1).optional(),
+              all: z.literal(true).optional(),
+              category: z.string(),
+            })
+            .strict()
+            .refine(
+              (v) => (v.all === true) !== Boolean(v.hashes?.length),
+              { message: "Provide either hashes or all: true" },
+            )
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_set_category", () => torrentSetCategory(parsed.data));
+        }
+        case "torrent_recheck": {
+          const parsed = z
+            .object({
+              hashes: z.array(z.string().min(1)).min(1).optional(),
+              all: z.literal(true).optional(),
+            })
+            .strict()
+            .refine(
+              (v) => (v.all === true) !== Boolean(v.hashes?.length),
+              { message: "Provide either hashes or all: true" },
+            )
+            .safeParse(args);
+          if (!parsed.success) return jsonResult({ ok: false, error: parsed.error.message });
+          return runTool("torrent_recheck", () => torrentRecheck(parsed.data));
         }
         case "manual_import": {
           const parsed = z

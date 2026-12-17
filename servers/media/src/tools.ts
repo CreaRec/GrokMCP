@@ -11,6 +11,8 @@ import {
   prowlarrGrab,
   prowlarrSearch,
   QbitClient,
+  qbitPriorityCode,
+  qbitPriorityLabel,
   radarrAddMovie,
   radarrDeleteMovie,
   radarrDeleteQueueItem,
@@ -38,6 +40,8 @@ import {
   sonarrSeriesLookup,
   type FetchFn,
   type ProwlarrRelease,
+  type QbitFilePriority,
+  type QbitFilePriorityLabel,
 } from "./clients.js";
 import { asRecord } from "./http-client.js";
 
@@ -563,6 +567,168 @@ export async function torrentResume(
   deps: ToolDeps = {},
 ) {
   return torrentAction("resume", args, deps);
+}
+
+/**
+ * Add a torrent to qBittorrent via magnet/URL or base64 `.torrent` bytes.
+ * On qBittorrent 5.x the WebUI field is `stopped` (tool arg remains `paused`); both are sent.
+ */
+export async function torrentAdd(
+  args: {
+    urls?: string | string[];
+    torrentBase64?: string;
+    filename?: string;
+    category?: string;
+    savepath?: string;
+    paused?: boolean;
+  },
+  deps: ToolDeps = {},
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+
+  const urlList = Array.isArray(args.urls)
+    ? args.urls.map((u) => u.trim()).filter(Boolean)
+    : typeof args.urls === "string" && args.urls.trim()
+      ? [args.urls.trim()]
+      : [];
+  const urlsJoined = urlList.length > 0 ? urlList.join("\n") : undefined;
+
+  let torrentBytes: Uint8Array | undefined;
+  if (args.torrentBase64 != null && args.torrentBase64 !== "") {
+    try {
+      torrentBytes = Uint8Array.from(Buffer.from(args.torrentBase64, "base64"));
+    } catch {
+      throw new Error("torrentBase64 is not valid base64");
+    }
+    if (torrentBytes.byteLength === 0) {
+      throw new Error("torrentBase64 decoded to empty bytes");
+    }
+  }
+
+  if (!urlsJoined && !torrentBytes) {
+    throw new Error("Provide urls (magnet/http .torrent) and/or torrentBase64");
+  }
+
+  const client = new QbitClient(config, fetchImpl(deps));
+  const response = await client.addTorrent({
+    urls: urlsJoined,
+    torrentBytes,
+    filename: args.filename,
+    category: args.category,
+    savepath: args.savepath,
+    paused: args.paused,
+  });
+
+  return {
+    added: true as const,
+    response,
+    ...(args.category !== undefined ? { category: args.category } : {}),
+    ...(args.paused !== undefined ? { paused: args.paused } : {}),
+  };
+}
+
+/** List files inside a torrent. Use `queue_status` (source: qbit) to discover hashes. */
+export async function torrentFiles(
+  args: { hash: string },
+  deps: ToolDeps = {},
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+  const hash = args.hash.trim();
+  if (!hash) throw new Error("hash is required");
+
+  const client = new QbitClient(config, fetchImpl(deps));
+  const files = await client.listTorrentFiles(hash);
+  return { hash, files };
+}
+
+/**
+ * Set per-file download priority. Use `torrent_files` for indexes;
+ * `queue_status` (source: qbit) for hashes.
+ */
+export async function torrentFilePriority(
+  args: {
+    hash: string;
+    fileIds: number[];
+    priority: QbitFilePriorityLabel | QbitFilePriority;
+  },
+  deps: ToolDeps = {},
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+  const hash = args.hash.trim();
+  if (!hash) throw new Error("hash is required");
+  if (!Array.isArray(args.fileIds) || args.fileIds.length === 0) {
+    throw new Error("fileIds must be a non-empty array of non-negative integers");
+  }
+  for (const id of args.fileIds) {
+    if (!Number.isInteger(id) || id < 0) {
+      throw new Error("fileIds must be a non-empty array of non-negative integers");
+    }
+  }
+
+  const priority = qbitPriorityCode(args.priority);
+  const client = new QbitClient(config, fetchImpl(deps));
+  await client.setFilePriority(hash, args.fileIds, priority);
+  const allFiles = await client.listTorrentFiles(hash);
+  const idSet = new Set(args.fileIds);
+  const files = allFiles.filter((f) => idSet.has(f.index));
+  return {
+    hash,
+    priority,
+    priorityLabel: qbitPriorityLabel(priority),
+    fileIds: args.fileIds,
+    totalFiles: allFiles.length,
+    files,
+  };
+}
+
+/** Set or clear torrent category. Use `queue_status` (source: qbit) for hashes. Empty string clears. */
+export async function torrentSetCategory(
+  args: { hashes?: string[]; all?: boolean; category: string },
+  deps: ToolDeps = {},
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+  if (typeof args.category !== "string") {
+    throw new Error("category is required (use empty string \"\" to clear)");
+  }
+  const hashes = resolveTorrentHashes(args);
+  const client = new QbitClient(config, fetchImpl(deps));
+  await client.setCategory(hashes, args.category);
+  const hashesParam = args.all === true ? undefined : hashes.join("|");
+  const torrents = await client.listTorrents(undefined, hashesParam);
+  return {
+    action: "set_category" as const,
+    category: args.category,
+    hashes,
+    torrents: torrents.map((t) => ({
+      hash: t.hash,
+      name: t.name,
+      state: t.state,
+      category: t.category,
+    })),
+  };
+}
+
+/** Recheck torrents. Use `queue_status` (source: qbit) to discover hashes. */
+export async function torrentRecheck(
+  args: { hashes?: string[]; all?: boolean },
+  deps: ToolDeps = {},
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+  const hashes = resolveTorrentHashes(args);
+  const client = new QbitClient(config, fetchImpl(deps));
+  await client.recheckTorrents(hashes);
+  const hashesParam = args.all === true ? undefined : hashes.join("|");
+  const torrents = await client.listTorrents(undefined, hashesParam);
+  return {
+    action: "recheck" as const,
+    hashes,
+    torrents: torrents.map((t) => ({ hash: t.hash, name: t.name, state: t.state })),
+  };
 }
 
 export async function mediaDelete(

@@ -11,8 +11,13 @@ import {
   queueStatus,
   releaseGrab,
   releaseSearch,
+  torrentAdd,
+  torrentFilePriority,
+  torrentFiles,
   torrentPause,
+  torrentRecheck,
   torrentResume,
+  torrentSetCategory,
 } from "./tools.js";
 
 const baseConfig: MediaConfig = {
@@ -541,6 +546,349 @@ describe("torrent_pause / torrent_resume", () => {
     );
     await expect(
       torrentResume({ hashes: ["abc"], all: true }, { config: baseConfig }),
+    ).rejects.toThrow(/not both|hashes|all/);
+  });
+});
+
+describe("torrent_add", () => {
+  it("adds torrents from urls with category and paused (stopped+paused form fields)", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/add")) {
+        expect(init?.method).toBe("POST");
+        expect(init?.body).toBeInstanceOf(FormData);
+        const form = init!.body as FormData;
+        expect(form.get("urls")).toBe(
+          "magnet:?xt=urn:btih:aaa\nhttps://example.com/a.torrent",
+        );
+        expect(form.get("category")).toBe("radarr");
+        expect(form.get("stopped")).toBe("true");
+        expect(form.get("paused")).toBe("true");
+        expect(form.get("savepath")).toBe("/downloads/movies");
+        const headers = init?.headers as Record<string, string>;
+        expect(headers["Content-Type"]).toBeUndefined();
+        expect(headers.Cookie).toBe("SID=cookie-value");
+        expect(headers.Referer).toBe("http://qbit.test");
+        return new Response("Ok.", { status: 200 });
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentAdd(
+      {
+        urls: ["magnet:?xt=urn:btih:aaa", "https://example.com/a.torrent"],
+        category: "radarr",
+        savepath: "/downloads/movies",
+        paused: true,
+      },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toEqual({
+      added: true,
+      response: "Ok.",
+      category: "radarr",
+      paused: true,
+    });
+  });
+
+  it("adds a base64 .torrent file as multipart torrents field", async () => {
+    const torrentBytes = Buffer.from("d8:announce13:http://x.com/e");
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/add")) {
+        const form = init!.body as FormData;
+        expect(form.get("urls")).toBeNull();
+        const file = form.get("torrents");
+        expect(file).toBeInstanceOf(Blob);
+        const blob = file as Blob;
+        expect(blob.type).toBe("application/x-bittorrent");
+        // FormData File inherits name from append(..., filename)
+        expect((file as File).name).toBe("upload.torrent");
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        expect(bytes.equals(torrentBytes)).toBe(true);
+        return new Response("Ok.", { status: 200 });
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentAdd(
+      { torrentBase64: torrentBytes.toString("base64") },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toEqual({ added: true, response: "Ok." });
+  });
+
+  it('throws when qBittorrent returns "Fails."', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/add")) {
+        return new Response("Fails.", { status: 200 });
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    await expect(
+      torrentAdd({ urls: "magnet:?xt=urn:btih:bad" }, { config: baseConfig, fetchImpl }),
+    ).rejects.toThrow(/Fails/);
+  });
+
+  it("rejects when neither urls nor torrentBase64 is provided", async () => {
+    await expect(torrentAdd({}, { config: baseConfig })).rejects.toThrow(
+      /urls|torrentBase64/,
+    );
+    await expect(
+      torrentAdd({ urls: ["  ", ""] }, { config: baseConfig }),
+    ).rejects.toThrow(/urls|torrentBase64/);
+  });
+});
+
+describe("torrent_files / torrent_file_priority", () => {
+  it("lists torrent files with priority labels", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.includes("/api/v2/torrents/files")) {
+        expect(url).toContain("hash=deadbeef");
+        return jsonResponse([
+          {
+            index: 0,
+            name: "video.mkv",
+            size: 2e9,
+            progress: 0.5,
+            priority: 1,
+          },
+          {
+            index: 1,
+            name: "sample.mkv",
+            size: 1e7,
+            progress: 0,
+            priority: 0,
+          },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentFiles(
+      { hash: "deadbeef" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.hash).toBe("deadbeef");
+    expect(result.files).toEqual([
+      {
+        index: 0,
+        name: "video.mkv",
+        sizeBytes: 2e9,
+        sizeGb: 2,
+        progress: 50,
+        priority: 1,
+        priorityLabel: "normal",
+      },
+      {
+        index: 1,
+        name: "sample.mkv",
+        sizeBytes: 1e7,
+        sizeGb: 0.01,
+        progress: 0,
+        priority: 0,
+        priorityLabel: "skip",
+      },
+    ]);
+  });
+
+  it("sets file priority with string label and returns updated entries", async () => {
+    let prioritySet = false;
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/filePrio")) {
+        expect(init?.method).toBe("POST");
+        expect(String(init?.body)).toBe("hash=deadbeef&id=1%7C2&priority=0");
+        prioritySet = true;
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/files")) {
+        expect(prioritySet).toBe(true);
+        return jsonResponse([
+          { index: 0, name: "keep.mkv", size: 100, progress: 1, priority: 1 },
+          { index: 1, name: "skip-a.nfo", size: 10, progress: 0, priority: 0 },
+          { index: 2, name: "skip-b.txt", size: 20, progress: 0, priority: 0 },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentFilePriority(
+      { hash: "deadbeef", fileIds: [1, 2], priority: "skip" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toMatchObject({
+      hash: "deadbeef",
+      priority: 0,
+      priorityLabel: "skip",
+      fileIds: [1, 2],
+      totalFiles: 3,
+    });
+    expect(result.files).toHaveLength(2);
+    expect(result.files.map((f) => f.index)).toEqual([1, 2]);
+    expect(result.files.every((f) => f.priorityLabel === "skip")).toBe(true);
+  });
+
+  it("accepts numeric priority codes (6=high)", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/filePrio")) {
+        expect(String(init?.body)).toBe("hash=aabb&id=0&priority=6");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/files")) {
+        return jsonResponse([
+          { index: 0, name: "main.mkv", size: 50, progress: 0.1, priority: 6 },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentFilePriority(
+      { hash: "aabb", fileIds: [0], priority: 6 },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.priority).toBe(6);
+    expect(result.priorityLabel).toBe("high");
+    expect(result.files[0]?.priority).toBe(6);
+  });
+
+  it("rejects empty or invalid fileIds", async () => {
+    await expect(
+      torrentFilePriority(
+        { hash: "x", fileIds: [], priority: "normal" },
+        { config: baseConfig },
+      ),
+    ).rejects.toThrow(/fileIds/);
+    await expect(
+      torrentFilePriority(
+        { hash: "x", fileIds: [-1], priority: "normal" },
+        { config: baseConfig },
+      ),
+    ).rejects.toThrow(/fileIds/);
+  });
+});
+
+describe("torrent_set_category / torrent_recheck", () => {
+  it("sets category by hashes and re-reads category", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/setCategory")) {
+        expect(String(init?.body)).toBe("hashes=deadbeef&category=sonarr");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        expect(url).toContain("hashes=deadbeef");
+        return jsonResponse([
+          { hash: "deadbeef", name: "Show", state: "downloading", category: "sonarr" },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentSetCategory(
+      { hashes: ["deadbeef"], category: "sonarr" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toEqual({
+      action: "set_category",
+      category: "sonarr",
+      hashes: ["deadbeef"],
+      torrents: [
+        { hash: "deadbeef", name: "Show", state: "downloading", category: "sonarr" },
+      ],
+    });
+  });
+
+  it("clears category with empty string and supports all:true", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/setCategory")) {
+        expect(String(init?.body)).toBe("hashes=all&category=");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        const infoUrl = new URL(url);
+        expect(infoUrl.searchParams.has("hashes")).toBe(false);
+        return jsonResponse([
+          { hash: "a", name: "A", state: "pausedDL", category: "" },
+          { hash: "b", name: "B", state: "pausedDL", category: "" },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentSetCategory(
+      { all: true, category: "" },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result.action).toBe("set_category");
+    expect(result.category).toBe("");
+    expect(result.hashes).toEqual(["all"]);
+    expect(result.torrents).toHaveLength(2);
+    expect(result.torrents.every((t) => t.category === null)).toBe(true);
+  });
+
+  it("rechecks by hashes", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/recheck")) {
+        expect(init?.method).toBe("POST");
+        expect(String(init?.body)).toBe("hashes=deadbeef%7Ccafebabe");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        expect(url).toContain("hashes=deadbeef%7Ccafebabe");
+        return jsonResponse([
+          { hash: "deadbeef", name: "A", state: "checkingDL" },
+          { hash: "cafebabe", name: "B", state: "checkingDL" },
+        ]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentRecheck(
+      { hashes: ["deadbeef", "cafebabe"] },
+      { config: baseConfig, fetchImpl },
+    );
+    expect(result).toEqual({
+      action: "recheck",
+      hashes: ["deadbeef", "cafebabe"],
+      torrents: [
+        { hash: "deadbeef", name: "A", state: "checkingDL" },
+        { hash: "cafebabe", name: "B", state: "checkingDL" },
+      ],
+    });
+  });
+
+  it("rechecks all torrents without hashes query on info", async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v2/auth/login")) return qbitLoginOk();
+      if (url.endsWith("/api/v2/torrents/recheck")) {
+        expect(String(init?.body)).toBe("hashes=all");
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/api/v2/torrents/info")) {
+        expect(new URL(url).searchParams.has("hashes")).toBe(false);
+        return jsonResponse([{ hash: "x", name: "T", state: "checkingUP" }]);
+      }
+      throw new Error(url);
+    }) as unknown as typeof fetch;
+
+    const result = await torrentRecheck({ all: true }, { config: baseConfig, fetchImpl });
+    expect(result.hashes).toEqual(["all"]);
+    expect(result.torrents[0]?.state).toBe("checkingUP");
+  });
+
+  it("rejects invalid hashes/all combinations for set_category and recheck", async () => {
+    await expect(
+      torrentSetCategory({ category: "x" }, { config: baseConfig }),
+    ).rejects.toThrow(/hashes|all/);
+    await expect(
+      torrentRecheck({ hashes: ["a"], all: true }, { config: baseConfig }),
     ).rejects.toThrow(/not both|hashes|all/);
   });
 });

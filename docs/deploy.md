@@ -481,7 +481,7 @@ Upstream URLs and secrets come from `env_file` only (`.env` and/or `media.env`) 
 curl -sS http://127.0.0.1:8801/health
 ```
 
-**Tools:** `media_lookup`, `media_library`, `release_search`, `arr_release_search`, `media_options`, `media_add`, `release_grab`, `queue_status`, `torrent_pause`, `torrent_resume`, `manual_import`, `media_delete` (destructive; requires `confirm: true`).
+**Tools:** `media_lookup`, `media_library`, `release_search`, `arr_release_search`, `media_options`, `media_add`, `release_grab`, `queue_status`, `torrent_pause`, `torrent_resume`, `torrent_add`, `torrent_files`, `torrent_file_priority`, `torrent_set_category`, `torrent_recheck`, `manual_import`, `media_delete` (destructive; requires `confirm: true`).
 
 #### Reverse proxy note (Telegram MCP)
 

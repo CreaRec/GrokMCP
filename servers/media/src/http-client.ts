@@ -20,7 +20,8 @@ export interface JsonRequestOptions {
   url: string;
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  /** String body, or FormData (do not set Content-Type — fetch adds the multipart boundary). */
+  body?: string | FormData;
   timeoutMs: number;
   fetchImpl?: FetchFn;
   /** When true, return raw text instead of parsing JSON. */
