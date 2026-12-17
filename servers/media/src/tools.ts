@@ -508,6 +508,62 @@ export async function manualImport(
   return { mode: "import", via: "radarr", result };
 }
 
+function resolveTorrentHashes(args: { hashes?: string[]; all?: boolean }): string[] {
+  const hasHashes = Array.isArray(args.hashes) && args.hashes.length > 0;
+  const all = args.all === true;
+  if (all && hasHashes) {
+    throw new Error("Provide either hashes or all: true, not both");
+  }
+  if (!all && !hasHashes) {
+    throw new Error("Provide hashes (non-empty string array) or all: true");
+  }
+  if (all) return ["all"];
+  const hashes = args.hashes!.map((h) => h.trim()).filter(Boolean);
+  if (hashes.length === 0) {
+    throw new Error("Provide hashes (non-empty string array) or all: true");
+  }
+  return hashes;
+}
+
+async function torrentAction(
+  action: "pause" | "resume",
+  args: { hashes?: string[]; all?: boolean },
+  deps: ToolDeps,
+) {
+  const config = cfg(deps);
+  requireQbit(config);
+  const hashes = resolveTorrentHashes(args);
+  const client = new QbitClient(config, fetchImpl(deps));
+  if (action === "pause") {
+    await client.stopTorrents(hashes);
+  } else {
+    await client.startTorrents(hashes);
+  }
+  const hashesParam = hashes.length === 1 && hashes[0] === "all" ? "all" : hashes.join("|");
+  const torrents = await client.listTorrents(undefined, hashesParam);
+  return {
+    action,
+    hashes,
+    torrents: torrents.map((t) => ({ hash: t.hash, name: t.name, state: t.state })),
+  };
+}
+
+/** Pause qBittorrent torrents. Use `queue_status` (source: qbit) to discover hashes. */
+export async function torrentPause(
+  args: { hashes?: string[]; all?: boolean },
+  deps: ToolDeps = {},
+) {
+  return torrentAction("pause", args, deps);
+}
+
+/** Resume qBittorrent torrents. Use `queue_status` (source: qbit) to discover hashes. */
+export async function torrentResume(
+  args: { hashes?: string[]; all?: boolean },
+  deps: ToolDeps = {},
+) {
+  return torrentAction("resume", args, deps);
+}
+
 export async function mediaDelete(
   args: {
     target: "queue" | "torrent" | "series" | "movie";
